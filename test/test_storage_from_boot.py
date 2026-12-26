@@ -76,7 +76,7 @@ def test_watcher_before_power_and_tcp_reconnect(tmp_path, backend):
         try:
             assert waiting.wait(4)
             with pytest.raises(ConnectionError):
-                watcher.send(Msg.RESET_PARAMS)
+                watcher.send(Msg.SET_SUBSCRIPTION, pack("<HI", 1, 1))
             server.listen()
             manifest = encode_manifest(dict(vehicle="TCP", motors=[], params=[], has_referee=False,
                                             sweep=None, boot_dropped_frames=0))
@@ -88,10 +88,53 @@ def test_watcher_before_power_and_tcp_reconnect(tmp_path, backend):
                     client.sendall(stream[:3])
                     client.sendall(stream[3:])
                     assert ready.wait(3)
-                    assert receive(client, Msg.HEARTBEAT).boot_id == 7
-                    request = watcher.send(Msg.RESET_PARAMS)
-                    assert receive(client, Msg.RESET_PARAMS).seq == request
+                    for cmd in (Msg.SET_PARAM, Msg.RESET_PARAMS, Msg.SWEEP_START, Msg.SWEEP_STOP):
+                        with pytest.raises(ValueError):
+                            watcher.send(cmd)
+                    request = watcher.send(Msg.SET_SUBSCRIPTION, pack("<HI", 1, 1))
+                    assert receive(client, Msg.SET_SUBSCRIPTION).seq == request
         finally:
             watcher.stop()
     session, = SQLiteReader(path).list_boot_sessions()
     assert session["first_mcu_ms"] == 0 and session["last_seq"] == 6 and session["dropped_frames"] == 2
+
+
+@pytest.mark.parametrize("bad", [float("nan"), float("inf"), -float("inf")])
+def test_invalid_measurements_are_logged_and_next_packet_survives(tmp_path, bad):
+    packets = [
+        (Msg.MOTOR_BATCH, pack("<BBBI5f", 1, 0, 1, 0, 0, 0, 0, bad, 22)),
+        (Msg.REFEREE, pack("<?HH4f", True, 1, 2, 3, bad, 5, 6)),
+        (Msg.HEALTH, pack("<fI", bad, 0)),
+    ]
+    frames = [Frame(msg, 7, i, i, payload) for i, (msg, payload) in enumerate(packets, 1)]
+    wire = b"".join(map(encode_frame, [*frames, log(4, 4)]))
+    decoder = StreamDecoder()
+    writer = SQLiteStorage(tmp_path / "invalid.sqlite3")
+    try:
+        assert not decoder.feed(wire[:7])
+        accepted = writer.append_batch(decoder.feed(wire[7:]), 10)
+        assert [p.seq for p, _, _ in accepted] == [4]
+        assert accepted[0][0].dropped_frames == 0
+        assert writer.connection.execute(
+            "SELECT seq FROM system_events WHERE kind='MALFORMED_PAYLOAD' ORDER BY seq"
+        ).fetchall() == [(1,), (2,), (3,)]
+    finally:
+        writer.close()
+
+
+def test_session_progress_written_once_per_batch_per_boot(tmp_path):
+    writer = SQLiteStorage(tmp_path / "batch.sqlite3")
+    statements = []
+    try:
+        writer.connection.set_trace_callback(statements.append)
+        frames = [log(i, i) for i in range(1, 101)]
+        frames.extend([log(1, 0, boot=8), log(3, 2, boot=8), log(3, 2, boot=8),
+                       Frame(Msg.HEALTH, 8, 4, 3, b"")])
+        assert len(writer.append_batch(frames, 42)) == 102
+        assert writer.connection.execute(
+            "SELECT boot_id, last_seq, last_mcu_ms, dropped_frames FROM boot_sessions ORDER BY boot_id"
+        ).fetchall() == [(7, 100, 100, 0), (8, 4, 3, 1)]
+        updates = [sql for sql in statements if sql.startswith("UPDATE boot_sessions SET last_seq")]
+        assert len(updates) == 2
+    finally:
+        writer.close()

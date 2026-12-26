@@ -1,4 +1,4 @@
-"""Five read-only diagnostic tools. The server opens SQLite directly in mode=ro."""
+"""Read-only diagnostic tools. The server opens SQLite directly in mode=ro."""
 
 from mcp.server.fastmcp import FastMCP
 from mcp.types import ToolAnnotations
@@ -42,5 +42,10 @@ def create_server(db_path, *, host: str = "127.0.0.1", port: int = 8765) -> Fast
     def summarize_fault_timeline(session_uid: str | None = None) -> list[dict]:
         """Return boot, GAP, online/offline, motor fault and watchdog events in order."""
         return reader.summarize_fault_timeline(session_uid)
+
+    for query in (reader.get_live_status, reader.query_telemetry, reader.get_recent_faults,
+                  reader.get_channel_statistics, reader.list_recordings, reader.get_recording,
+                  reader.get_parameter_history, reader.list_sweeps, reader.get_sweep_data):
+        mcp.tool(annotations=readonly)(query)
 
     return mcp

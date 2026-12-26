@@ -45,17 +45,16 @@ uv run rm-wireless-rtt-studio qt --transport sim --profile infantry
 
 ## 3. 如何将 `mcu_sdk/` 自动接入任意 RM 电控框架
 
-当用户要求把本项目的 RTT 回传调参模块集成到某台车的现有固件仓库（STM32F4/H7、裸机、FreeRTOS、C 或 C++ 框架）时，Agent 按以下 5 步执行：
+当用户要求把本项目的 RTT 监控模块集成到某台车的现有固件仓库（STM32F4/H7、裸机、FreeRTOS、C 或 C++ 框架）时，Agent 按以下 5 步执行：
 
 1. **勘察目标固件**：
    - 找到构建系统（`CMakeLists.txt` / `Makefile` / Keil `.uvprojx` / CubeMX 工程）；
    - 找到 `main()` 初始化入口、1 kHz 主控周期函数、毫秒单调时钟函数（如 `HAL_GetTick()` 或 DWT 毫秒计）、电机状态结构体、裁判系统结构体、可调 PID 参数变量及已有 SEGGER RTT 源码。
 2. **引入 `mcu_sdk/`**：
    - 将 `mcu_sdk/include/` 加入头文件路径；
-   - 将以下 5 个 C99 源文件加入编译（编译选项启用 C99）：
+   - 将以下 4 个 C99 源文件加入编译（编译选项启用 C99）：
      - `mcu_sdk/src/core/rm_rtt_core.c`
      - `mcu_sdk/src/core/rm_rtt_frame.c`
-     - `mcu_sdk/src/core/rm_rtt_param.c`
      - `mcu_sdk/src/io/rm_rtt_bootbuf.c`
      - `mcu_sdk/src/io/rm_rtt_segger_io.c`
    - 若使用 SEGGER RTT，定义宏 `RM_RTT_USE_SEGGER`，并分配独占二进制通道（上行 `SEGGER_RTT_MODE_NO_BLOCK_SKIP`，建议 ≥ 4096 B；下行 ≥ 256 B；禁止与 `printf` 共用同一通道）。
@@ -65,10 +64,9 @@ uv run rm-wireless-rtt-studio qt --transport sim --profile infantry
    - `rm_rtt_set_vehicle(...)`
    - 对每个电机调用 `rm_rtt_register_motor(...)`（单位必须转换为 `rad`、`rad/s`、`N*m`、`°C`）
    - 若有裁判系统，调用 `rm_rtt_register_referee(...)`
-   - 对每个 RAM 可调参数调用 `rm_rtt_register_param_f32(...)` 并填写安全上下限 `[min_v, max_v]`
-   - 若需无线扫频辨识整定，调用 `rm_rtt_bind_sweep_axis(...)`
+   - 如需只读快照，用 `rm_rtt_register_param_f32(...)` 注册。在线写参、扫频和附加力矩仅属于独立的 `tuning/` 工程，见其 README。禁止在比赛循环中添加切换分支。
 5. **在 1 ms 控制循环中按顺序驱动**：
-   - 先写入上一拍采样（`rm_rtt_record_sysid`，如处于扫频中）→ 调用 `rm_rtt_poll(&link_ctx, now_ms)` → 调用 `rm_rtt_step_sweep(...)` 并在激活时仅叠加一次附加激励 → 每 `20 ms` 调用 `rm_rtt_publish_telemetry(...)`。
+   - 调用 `rm_rtt_poll(&link_ctx, now_ms)`，每 20 ms 调用 `rm_rtt_publish_telemetry(...)`。保留原有控制与保护逻辑。
 
 ## 4. 接入本地只读 MCP 服务（供 AI 辅助排查实车日志）
 

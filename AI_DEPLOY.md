@@ -21,7 +21,7 @@
 > 注意：**不要**把 `src/` 加入 `PYTHONPATH`（会遮蔽 Python 标准库 `io`）；**禁止修改**只读子模块 `submodules/rm-gimbal-sil`。
 
 ```powershell
-# 1. 拉取仓库（必须带 --recurse-submodules）
+# 1. 拉取仓库（整定需要 --recurse-submodules）
 git clone --recurse-submodules https://github.com/TUT-TeamNirvana/rm-wireless-rtt-studio.git
 Set-Location rm-wireless-rtt-studio
 
@@ -51,10 +51,9 @@ uv run rm-wireless-rtt-studio qt --transport sim --profile gimbal
 在 `CMakeLists.txt`（或 Makefile / Keil）中加入：
 - 头文件目录：`mcu_sdk/include` 与项目原有 SEGGER RTT 头文件目录；
 - 宏定义：`RM_RTT_USE_SEGGER`；
-- 5 个纯 C99 源文件：
+- 比赛固件仅接入以下 4 个纯 C99 源文件，保留同目录 rm_rtt_internal.h。整定工程单独构建，见 [tuning/README.md](tuning/README.md)：
   - `mcu_sdk/src/core/rm_rtt_core.c`
   - `mcu_sdk/src/core/rm_rtt_frame.c`
-  - `mcu_sdk/src/core/rm_rtt_param.c`
   - `mcu_sdk/src/io/rm_rtt_bootbuf.c`
   - `mcu_sdk/src/io/rm_rtt_segger_io.c`
 
@@ -166,3 +165,16 @@ if __name__ == "__main__":
 3. `summarize_fault_timeline(session_uid)` → 快速定位 `BOOT` / `GAP_EVENT` / `SHOOTER_JAM` / `SUPCAP_FAULT` / `MOTOR_OFFLINE`
 4. `query_rtt_logs(session_uid, min_level="INFO", tag="gimbal")` → 检索桥接上来的固件日志
 5. `inspect_context_around_time(mcu_ms, window_ms=500, session_uid=session_uid)` → 拉取异常前后 500 ms 的 `MOTOR_BATCH`、`SHOOTER`、`SUPCAP`、`REFEREE` 原始快照
+
+### 按备注分析一次测试
+
+先用新版 Qt 启动一次，在原数据库上自动补齐表和索引。MCP 与 Qt 必须指向同一数据库。MCP 只读，不能补表、改备注、改参数或启动扫频。AI 可在用户授权的工程内另行编辑源码。
+
+1. 用 `list_recordings(keyword="小陀螺")` 搜索备注。备注可为空、可重名，按时间和编号确认记录。
+2. 用 `get_recording(recording_id=...)` 读取会话、帧边界、初始已确认参数和关联扫频编号。用该会话的 `get_vehicle_manifest` 查电机编号、参数名称、单位和范围。不要把默认参数当成已确认值。
+3. 用 `get_parameter_history(recording_id=...)` 核对期间变化。用 `get_recent_faults(recording_id=...)` 找到异常及前后各 5 秒的建议时间范围。按录制过滤时超出录制范围的数据会被排除。需要看完整上下文时改用同一 session_uid。
+4. 用 `query_telemetry(recording_id=..., kind="MOTOR_BATCH", motor_id=..., start_mcu_ms=..., end_mcu_ms=...)` 查实际数据。用 `get_channel_statistics(recording_id=..., kind="MOTOR_BATCH", motor_id=..., field="omega_rad_s")` 比较有效在线数据的样本数、极值、平均值和总体标准差。缺失反馈或目标时不要推算跟踪误差。
+5. 用 `list_sweeps(session_uid=...)` 和 `get_sweep_data(sweep_id=..., limit=500, offset=0)` 读取原始采样与辨识、整定结果。只将 status 为 complete 的采集视为完整。整定建议不代表车端已生效。缺少结果时检查采集状态与整定是否结束。
+6. 用 `get_live_status()` 查看最新提交的各类快照和主机接收年龄。采样停更时仍可能返回旧记录。比较两次查询的序号与时间，不能由单次查询判断车辆仍在线。
+
+新增列表与原始数据工具的 limit 为 1 到 5000，offset 从 0 开始。按相同条件逐页读取，直至本页不足 limit。需要可重复的对比时优先选择已结束的录制，保留录制编号、会话和原始时间范围。

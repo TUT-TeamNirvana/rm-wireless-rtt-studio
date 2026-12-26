@@ -1,0 +1,25 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "rm-tuning"
+version = "0.1.0"
+requires-python = ">=3.11"
+dependencies = ["rm-wireless-rtt-studio", "rm-gimbal-sil"]
+
+[project.optional-dependencies]
+dev = ["pytest", "pytest-qt"]
+
+[project.scripts]
+rm-gimbal-sil-qt = "rm_tuning.sil_qt:main"
+rm-rtt-tuning = "rm_tuning.online:main"
+
+[tool.uv.sources]
+rm-wireless-rtt-studio = { path = "..", editable = true }
+rm-gimbal-sil = { path = "../submodules/rm-gimbal-sil", editable = true }
+
+[tool.pytest.ini_options]
+testpaths = ["test"]
+qt_api = "pyside6"
+addopts = "--basetemp=build/pytest-tmp"

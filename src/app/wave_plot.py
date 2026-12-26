@@ -8,16 +8,26 @@ GAP_MS = 600
 COLORS = ("#0a84ff", "#ff9f0a", "#30d158", "#bf5af2", "#ff453a", "#64d2ff")
 
 
+def _set_trace(curve, times, values, valid, connect):
+    # connect[i] 表示向右连线。两侧都没有线的有效点需要单独标记。
+    isolated = valid & ~connect
+    isolated[1:] &= ~connect[:-1]
+    dots = isolated.any() and valid.sum() <= 200
+    curve.setData(times, values, connect=connect, symbol="o" if dots else None,
+                  symbolSize=5 if dots else 0, symbolPen=None,
+                  symbolBrush=curve.opts["pen"].color() if dots else None)
+
+
 class WavePlot(pg.PlotWidget):
     reset_requested = Signal()
     inspected = Signal(float)
     manual = Signal()
 
     def __init__(self):
-        super().__init__(background="#141416")
+        super().__init__(background="#121923")
         self.setMinimumHeight(220)
         self.showGrid(x=True, y=True, alpha=0.14)
-        self.addLegend(offset=(12, 8))
+        self.addLegend(offset=(-12, 8), labelTextColor="#e3edf8", brush="#121923da")
         self.setMenuEnabled(False)
         self.getPlotItem().hideButtons()
         self.disableAutoRange()
@@ -89,26 +99,23 @@ class WavePlot(pg.PlotWidget):
                     self.target.clear()
                 continue
             times = np.fromiter((t for t, _ in rows), dtype=float)
-            values = np.fromiter((s[field] if s.get("online", True) else np.nan for _, s in rows),
+            values = np.fromiter((s.get(field, np.nan) if s.get("online", True) else np.nan for _, s in rows),
                                  dtype=float)
             valid = np.isfinite(values)
             # 每个标志表示是否连接当前点和下一个点，保留原始时间与数值。
             intervals = np.diff(times)
             connect = np.zeros(len(times), dtype=bool)
             connect[:-1] = valid[:-1] & valid[1:] & (intervals > 0) & (intervals <= GAP_MS)
-            # 若存在离散孤立点（如无线抖动导致相邻间隔 > GAP_MS），自动显示圆点避免黑屏不可见。
-            has_isolated = bool(valid.any() and not connect[:-1].all())
-            symbol = "o" if has_isolated and valid.sum() <= 200 else None
             if self.target is not None:
-                self.sources = np.fromiter((s["angle_source"] for _, s in rows), dtype=int)
+                # 旧版帧没有角度扩展，保留时间位置并断开曲线。
+                self.sources = np.fromiter((s.get("angle_source", 0) for _, s in rows), dtype=int)
                 connect[:-1] &= self.sources[1:] == self.sources[:-1]
-                targets = np.fromiter((s["target_deg"] for _, s in rows), dtype=float)
-                self.target.setData(times, targets, connect=connect.copy())
-            pen_color = curve.opts["pen"].color()
-            curve.setData(times, values, connect=connect, symbol=symbol,
-                          symbolSize=5 if symbol else 0,
-                          symbolBrush=pen_color if symbol else None,
-                          symbolPen=None)
+                targets = np.fromiter((s.get("target_deg", np.nan) for _, s in rows), dtype=float)
+                target_valid = valid & np.isfinite(targets)
+                target_connect = connect.copy()
+                target_connect[:-1] &= target_valid[:-1] & target_valid[1:]
+                _set_trace(self.target, times, targets, target_valid, target_connect)
+            _set_trace(curve, times, values, valid, connect)
             visible_mask = valid & (times >= start) & (times <= end)
             visible = values[visible_mask]
             if self.target is not None:

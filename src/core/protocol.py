@@ -37,6 +37,7 @@ SUPCAP_FIELDS = (
 )
 ACK_FIELDS = ("command", "status", "clamped", "request_seq", "id", "effective")
 HEALTH_FIELDS = ("cpu_pct", "can_error_count")
+SWEEP_DURATION_MS = 15000
 SYSID_FIELDS = ("t_ms", "theta_ref", "theta_imu", "omega_imu", "theta_enc", "omega_enc", "tau_cmd")
 
 
@@ -213,6 +214,8 @@ def encode_manifest(manifest: dict) -> bytes:
     has_ext = any(k in manifest for k in ("board_role", "cap_stream_mask",
                                           "sub_stream_mask", "sub_motor_mask"))
     flags = int(manifest["has_referee"]) | (2 if sweep else 0) | (4 if has_ext else 0)
+    if manifest.get("tuning"):
+        flags |= 8
     data = [wire_text(manifest["vehicle"]), pack("<BBBI", flags, len(motors), len(params),
                                                 manifest["boot_dropped_frames"])]
     if has_ext:
@@ -241,7 +244,7 @@ def encode_manifest(manifest: dict) -> bytes:
 def _manifest(reader):
     vehicle = reader.text()
     flags, motors, params, dropped = reader.get("BBBI")
-    if flags & ~7 or motors > 24 or params > 24 or not vehicle:
+    if flags & ~15 or motors > 24 or params > 24 or not vehicle:
         raise ProtocolError("Invalid manifest descriptor counts or flags")
     all_motors = (1 << motors) - 1
     if flags & 4:
@@ -283,6 +286,8 @@ def _manifest(reader):
         raise ProtocolError("Empty motor group")
     manifest = dict(vehicle=vehicle, has_referee=bool(flags & 1), sweep=sweep,
                     boot_dropped_frames=dropped, motors=motor_list, params=param_list)
+    if flags & 8:
+        manifest["tuning"] = True
     if flags & 4:
         manifest.update(board_role=board_role,
                         cap_stream_mask=cap_stream_mask,
@@ -310,6 +315,8 @@ def decode_payload(frame: Frame):
                 key, online, fault, *values = reader.get("BBI5f")
                 if key >= 24 or online > 1 or any(m["id"] == key for m in result):
                     raise ProtocolError("Invalid motor id or online state")
+                if not all(map(isfinite, values)):
+                    raise ProtocolError("Nonfinite motor telemetry")
                 result.append(dict(zip(MOTOR_FIELDS, values, strict=True),
                                    id=key, online=bool(online), fault_code=fault))
                 if flags & 0x80:
@@ -319,7 +326,10 @@ def decode_payload(frame: Frame):
                     result[-1].update(angle_source=source, feedback_rad=feedback,
                                       target_rad=target if source and online else None)
         elif msg == Msg.REFEREE:
-            result = dict(zip(REFEREE_FIELDS, reader.get("?HH4f"), strict=True))
+            vals = reader.get("?HH4f")
+            if not all(map(isfinite, vals[3:])):
+                raise ProtocolError("Nonfinite referee telemetry")
+            result = dict(zip(REFEREE_FIELDS, vals, strict=True))
         elif msg == Msg.SHOOTER:
             vals = reader.get("????BBBBHHI6f")
             floats = vals[11:]
@@ -332,7 +342,10 @@ def decode_payload(frame: Frame):
                 raise ProtocolError("Nonfinite supcap telemetry")
             result = dict(zip(SUPCAP_FIELDS, vals, strict=True))
         elif msg == Msg.HEALTH:
-            result = dict(zip(HEALTH_FIELDS, reader.get("fI"), strict=True))
+            vals = reader.get("fI")
+            if not isfinite(vals[0]):
+                raise ProtocolError("Nonfinite health telemetry")
+            result = dict(zip(HEALTH_FIELDS, vals, strict=True))
         elif msg == Msg.PARAM_SNAPSHOT:
             count, = reader.get("B")
             result = dict(reader.get("Hf") for _ in range(count))

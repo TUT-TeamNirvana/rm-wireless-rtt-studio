@@ -1,14 +1,12 @@
-"""Binary RTT loopback with an upstream physical pitch axis and C99 controller."""
+"""Read-only demonstration telemetry for the monitor."""
 
 from collections import deque
 from math import isfinite
 from struct import pack, unpack
 from time import monotonic, sleep
 
-from ..core.protocol import (Frame, Msg, SAMPLE, Status, Stream, StreamDecoder, encode_frame,
+from ..core.protocol import (Frame, Msg, Status, Stream, StreamDecoder, encode_frame,
                              encode_manifest, wire_text)
-from ..core.sysid_bridge import (GAIN_UNITS, SWEEP_DURATION_MS, gain_settings,
-                                prepare_bindings, set_gain, sweep_target)
 from .transport_base import RttTransport
 
 
@@ -29,29 +27,8 @@ class VirtualRobotTransport(RttTransport):
         self._early_bytes = 0
         self.seq = self.mcu_ms = self.boot_dropped = 0
         self.announced = False
-        self.last_heartbeat = None
-        self.sweep_at = None
-        self.sweep_amplitude = 0.0
-        self.excitation_nm = 0.0
-        self.chunk = []
-        self.count = 0
-        self.last_step = None
-        self._dirty = False
 
     def _init_vehicle(self):
-        from bindings import GimbalController
-        from bindings.benchmarks import benchmark_params
-        from sim import PitchPlant, SensorNoiseParams, SimConfig
-
-        prepare_bindings()
-        self._normal_params = benchmark_params()
-        self._baseline = gain_settings(self._normal_params)
-        self._params = self._baseline.copy()
-        self.plant = PitchPlant(noise=SensorNoiseParams(delay_ms=self.delay_ms,
-                                                       gyro_white_std=self.gyro_std),
-                                config=SimConfig(seed=self.seed))
-        self._controller = GimbalController(self._normal_params)
-        self._controller.reset(0.0)
         if self.profile == "infantry":
             definitions = [(f"底盘 {i}", "底盘", "M3508", i) for i in range(1, 5)]
             definitions += [("Yaw", "云台", "GM6020", 5), ("Pitch", "云台", "DM4310", 1),
@@ -83,16 +60,6 @@ class VirtualRobotTransport(RttTransport):
         motors = [dict(id=i, name=n, group=g, model=m, bus_id=b)
                   for i, (n, g, m, b) in enumerate(definitions)]
         params = []
-        for i, (name, unit) in enumerate(GAIN_UNITS.items()):
-            bounds = (-3, 3) if name in ("g_cos", "g_sin") else (0, 500)
-            if name.startswith("enable_"):
-                bounds = (0, 1)
-            elif name == "J":
-                bounds = (0.0001, 1)
-            elif name == "omega_n":
-                bounds = (1, 500)
-            params.append(dict(id=i + 1, name=name, unit=unit, min=bounds[0], max=bounds[1],
-                               baseline=self._baseline[name]))
         cap_mask = int(Stream.MOTORS | Stream.HEALTH | Stream.LOGS |
                        (Stream.REFEREE if has_referee else 0) |
                        (Stream.SHOOTER if has_shooter else 0) |
@@ -108,10 +75,9 @@ class VirtualRobotTransport(RttTransport):
                              sub_motor_mask=all_motors,
                              motors=motors, params=params, has_referee=has_referee,
                              boot_dropped_frames=0,
-                             sweep=None if self.pitch_id < 0 else dict(
-                                 theta_min_rad=self.plant.params.theta_min,
-                                 theta_max_rad=self.plant.params.theta_max,
-                                 torque_limit_nm=self.plant.motor.tau_limit))
+                             sweep=None)
+
+    def _announce_boot(self):
         self._log(1, "boot", "0 ms · 供电与 RTT 初始化")
         self._log(1, "boot", "0 ms · CAN、IMU 与注册表初始化")
         self._publish()
@@ -119,6 +85,7 @@ class VirtualRobotTransport(RttTransport):
     def connect(self):
         if self._epoch is None:
             self._init_vehicle()
+            self._announce_boot()
             self._epoch = self.clock()
         self._connected = True
         self.announced = False
@@ -160,6 +127,9 @@ class VirtualRobotTransport(RttTransport):
             return
         self._emit(Msg.LOG, bytes([level]) + wire_text(tag) + wire_text(message, 255))
 
+    def _motor_values(self, key):
+        return 0., 0., 0., 0., 28.
+
     def _publish(self):
         if self._sub_stream_mask & Stream.MOTORS:
             selected = [m for m in self.manifest["motors"] if self._sub_motor_mask & (1 << m["id"])]
@@ -167,9 +137,7 @@ class VirtualRobotTransport(RttTransport):
                 frame = bytearray([len(selected)])
                 for motor in selected:
                     key = motor["id"]
-                    pitch = self.last_step if key == self.pitch_id else None
-                    values = (pitch.theta_enc, pitch.omega_enc, self._desired_nm, pitch.tau_actual, 35.0
-                              ) if pitch else (0., 0., 0., 0., 28.)
+                    values = self._motor_values(key)
                     frame += pack("<BBI5f", key, True, 0, *values)
                 self._emit(Msg.MOTOR_BATCH, frame)
         if self.manifest["has_referee"] and (self._sub_stream_mask & Stream.REFEREE):
@@ -195,44 +163,14 @@ class VirtualRobotTransport(RttTransport):
         if self._sub_stream_mask & Stream.HEALTH:
             self._emit(Msg.HEALTH, pack("<fI", 22., 0))
 
-    def _snapshot(self):
-        fields = self.manifest["params"]
-        data = bytes([len(fields)]) + b"".join(pack("<Hf", p["id"], self._params[p["name"]])
-                                               for p in fields)
-        self._emit(Msg.PARAM_SNAPSHOT, data)
-
-    def _flush_chunk(self):
-        if self.chunk:
-            self._emit(Msg.SYSID_CHUNK, bytes([len(self.chunk)]) + b"".join(self.chunk))
-            self.chunk.clear()
-
-    def _end(self, status, reason=None):
-        self.sweep_at = None
-        self.excitation_nm = 0.0
-        self._dirty = True
-        self._flush_chunk()
-        self._emit(Msg.SYSID_CHUNK, pack("<BBI", 0, status, self.count))
-        if reason:
-            self._log(2, "watchdog", reason)
-
-    def _reload_controller(self):
-        for name, value in self._params.items():
-            # Wire settings are floats, including the controller's binary switches.
-            set_gain(self._normal_params, name, value)
-        from bindings import GimbalParams
-
-        params = GimbalParams.from_buffer_copy(self._normal_params)
-        if self.sweep_at is not None:
-            params.mit_kp = params.mit_kd = 0
-        self._controller.init(params)
-        self._controller.reset(self.plant.state.theta_joint)
-        self._dirty = False
-
     def write(self, data):
         if not self._connected:
             raise ConnectionError("Virtual RTT disconnected")
         for frame in self._decoder.feed(data):
             self._command(frame)
+
+    def _snapshot(self):
+        self._emit(Msg.PARAM_SNAPSHOT, b"\x00")
 
     def _command(self, frame):
         msg, data = frame.msg_type, frame.payload
@@ -247,104 +185,20 @@ class VirtualRobotTransport(RttTransport):
             return
         if frame.boot_id != self.boot_id or not self.announced:
             return
-        if msg == Msg.HEARTBEAT:
-            if not data:
-                self.last_heartbeat = self.mcu_ms
+        if msg != Msg.SET_SUBSCRIPTION:
             return
         status, clamped, key, effective = Status.INVALID, False, 0, 0.
-        if msg == Msg.SET_PARAM and len(data) == 6:
-            key, value = unpack("<Hf", data)
-            param = next((p for p in self.manifest["params"] if p["id"] == key), None)
-            if param is None:
-                status = Status.NOT_FOUND
-            else:
-                name = param["name"]
-                effective = self._params[name]
-                if isfinite(value):
-                    if self.sweep_at is not None:
-                        status = Status.BUSY
-                    else:
-                        effective = min(param["max"], max(param["min"], value))
-                        if name.startswith("enable_") and effective not in (0., 1.):
-                            effective = self._params[name]
-                        else:
-                            self._params[name] = effective
-                            clamped, status, self._dirty = effective != value, Status.OK, True
-        elif msg == Msg.RESET_PARAMS and not data:
-            status = Status.BUSY if self.sweep_at is not None else Status.OK
-            if status == Status.OK:
-                self._params = self._baseline.copy()
-                self._dirty = True
-        elif msg == Msg.SWEEP_START and len(data) == 4:
-            amplitude, = unpack("<f", data)
-            if self.sweep_at is not None:
-                status = Status.BUSY
-            elif self.last_heartbeat is None or self.mcu_ms - self.last_heartbeat > 200:
-                status = Status.UNAVAILABLE
-            elif isfinite(amplitude) and 0 < amplitude <= self.plant.motor.tau_limit and self._safe_angle():
-                self.sweep_at, self.sweep_amplitude = self.mcu_ms, amplitude
-                self.count, self._dirty, status = 0, True, Status.OK
-        elif msg == Msg.SWEEP_STOP and not data:
-            if self.sweep_at is not None:
-                self._end(Status.ABORTED)
-            status = Status.OK
-        elif msg == Msg.SET_SUBSCRIPTION and len(data) == 6:
+        if len(data) == 6:
             stream_mask, motor_mask = unpack("<HI", data)
             self._sub_stream_mask = stream_mask & self._cap_stream_mask
             self._sub_motor_mask = motor_mask & self._all_motors_mask
             self.manifest["sub_stream_mask"] = self._sub_stream_mask
             self.manifest["sub_motor_mask"] = self._sub_motor_mask
             status = Status.OK
-        elif msg not in (Msg.SET_PARAM, Msg.RESET_PARAMS, Msg.SWEEP_START, Msg.SWEEP_STOP,
-                         Msg.SET_SUBSCRIPTION):
-            return
         self._emit(Msg.ACK, pack("<BB?IHf", msg, status, clamped, frame.seq, key, effective))
-        if msg == Msg.RESET_PARAMS and status == Status.OK:
-            self._snapshot()
 
-    def _safe_angle(self):
-        angle = self.last_step.theta_enc if self.last_step else self.plant.state.theta_joint
-        return isfinite(angle) and self.plant.params.theta_min < angle < self.plant.params.theta_max
-
-    def advance(self, ticks: int):
-        from bindings import GimbalInput
-        from sim import MITCommand
-
+    def advance(self, ticks):
         for _ in range(ticks):
             self.mcu_ms += 1
-            if self.sweep_at is not None:
-                if self.mcu_ms - self.last_heartbeat > 200:
-                    self._end(Status.ABORTED, "heartbeat timeout > 200 ms")
-                elif not self._safe_angle():
-                    self._end(Status.ABORTED, "unsafe encoder angle [rad]")
-            if self._dirty:
-                self._reload_controller()
-            active = self.sweep_at is not None
-            target = 0.0
-            if active:
-                target, self.excitation_nm = sweep_target(self.count, self.sweep_amplitude)
-            previous = self.last_step
-            state = (previous.theta_imu, previous.omega_imu, previous.theta_enc, previous.omega_enc
-                     ) if previous else (0., 0., 0., 0.)
-            dt_ms = 1
-            dt_s = dt_ms / 1000.0
-            out = self._controller.step(GimbalInput(target, *state, dt_s))
-            self._desired_nm = out.tau_desired_raw + self.excitation_nm
-            limit = self.plant.motor.tau_limit
-            feedforward = min(limit, max(-limit, out.mit_t_ff + self.excitation_nm))
-            cmd = MITCommand(out.mit_p_des, out.mit_v_des, out.mit_kp, out.mit_kd, feedforward)
-            sample = self.last_step = self.plant.step(cmd, theta_ref=target)
-            if active:
-                if not self._safe_angle():
-                    self._end(Status.ABORTED, "unsafe encoder angle [rad]")
-                else:
-                    self.chunk.append(SAMPLE.pack(self.mcu_ms, target, sample.theta_imu,
-                                                  sample.omega_imu, sample.theta_enc,
-                                                  sample.omega_enc, sample.tau_cmd))
-                    self.count += 1
-                    if len(self.chunk) == 12:
-                        self._flush_chunk()
-                    if self.count == SWEEP_DURATION_MS:
-                        self._end(Status.OK)
             if self.mcu_ms % 20 == 0:
                 self._publish()

@@ -1,42 +1,37 @@
 """Desktop assembly. The capture thread owns the transport and SQLite writer."""
 
 from collections import deque
-from concurrent.futures import ProcessPoolExecutor
-from multiprocessing import get_context
-from pathlib import Path
+import sqlite3
 from secrets import randbelow
 from struct import pack
 from time import monotonic, time_ns
 
 from PySide6.QtCore import QTimer, Signal
-from PySide6.QtWidgets import (QComboBox, QFileDialog, QHBoxLayout, QLabel, QMainWindow,
+from PySide6.QtWidgets import (QComboBox, QHBoxLayout, QLabel, QMainWindow, QLineEdit, QPushButton,
                                QTabWidget, QVBoxLayout, QWidget)
 
-from ..core.protocol import LEVELS, Msg, Status, Stream
+from ..core.protocol import LEVELS, Msg, Stream
 from ..core.registry_model import RegistryModel
-from ..core.sysid_bridge import SweepCapture, identify_and_tune, init_tuner_worker, ram_updates
 from ..io.storage_sqlite import SQLiteReader
+from ..io.archive import RecordingEditor
+from .replay import ReplayWidget
 from ..io.transport_base import RttWatcher
 from ..io.transport_jlink import JLinkTransport
 from ..io.transport_openocd import OpenOcdTransport
 from ..io.transport_sim import VirtualRobotTransport
-from .qt_widgets import MonitorWidget, TimelineWidget, TuningWidget, number
+from .qt_widgets import MonitorWidget, TimelineWidget, number
 
 STYLE = """
 QMainWindow, QWidget {
-    background: #0d0d0f;
+    background: #0e131b;
     color: #f5f5f7;
     font-family: "Segoe UI Variable Text", "Segoe UI", "PingFang SC", "Microsoft YaHei UI", sans-serif;
     font-size: 13px;
 }
-QLabel#appTitle {
-    font-size: 15px;
-    font-weight: 600;
-    color: #f5f5f7;
-    letter-spacing: 0.2px;
-}
+QLabel, QCheckBox { background: transparent; }
+QWidget#motorHeader QLabel { color: #9eafc4; font-size: 12px; }
 QLabel#transportPill {
-    background: #1c1c1e;
+    background: #19212d;
     color: #8e8e93;
     border: 1px solid rgba(84, 84, 88, 0.55);
     border-radius: 10px;
@@ -45,7 +40,7 @@ QLabel#transportPill {
     font-weight: 600;
 }
 QLabel#vehicleTitle {
-    font-size: 22px;
+    font-size: 18px;
     font-weight: 700;
     color: #ffffff;
     letter-spacing: -0.3px;
@@ -62,7 +57,7 @@ QScrollArea > QWidget > QWidget {
     background: transparent;
 }
 QGroupBox {
-    background: #1c1c1e;
+    background: #19212d;
     border: 1px solid rgba(84, 84, 88, 0.45);
     border-radius: 12px;
     margin-top: 22px;
@@ -79,25 +74,13 @@ QGroupBox::title {
     font-size: 12px;
     font-weight: 600;
 }
-QGroupBox#motorCard {
-    background: #242426;
-    border: 1px solid rgba(84, 84, 88, 0.42);
-    border-radius: 10px;
-    margin-top: 18px;
-    padding: 12px 12px 10px 12px;
-}
-QGroupBox#motorCard::title {
-    color: #ffffff;
-    font-size: 13px;
-    font-weight: 600;
-}
 QTabWidget::pane {
     border: none;
     background: transparent;
     margin-top: 8px;
 }
 QTabBar {
-    background: #1c1c1e;
+    background: #19212d;
     border-radius: 10px;
 }
 QTabBar::tab {
@@ -114,12 +97,12 @@ QTabBar::tab:hover {
     background: rgba(120, 120, 128, 0.20);
 }
 QTabBar::tab:selected {
-    background: #3a3a3c;
+    background: #155e95;
     color: #ffffff;
     font-weight: 600;
 }
 QPushButton {
-    background: #2c2c2e;
+    background: #253140;
     color: #f5f5f7;
     border: 1px solid rgba(84, 84, 88, 0.55);
     padding: 5px 14px;
@@ -143,11 +126,11 @@ QPushButton:checked {
 }
 QPushButton:disabled {
     color: rgba(235, 235, 245, 0.30);
-    background: #1c1c1e;
+    background: #19212d;
     border-color: rgba(84, 84, 88, 0.25);
 }
 QComboBox, QLineEdit, QDoubleSpinBox {
-    background: #1c1c1e;
+    background: #19212d;
     color: #f5f5f7;
     border: 1px solid rgba(84, 84, 88, 0.55);
     padding: 5px 10px;
@@ -165,7 +148,7 @@ QComboBox::drop-down {
     width: 22px;
 }
 QComboBox QAbstractItemView {
-    background: #2c2c2e;
+    background: #253140;
     color: #f5f5f7;
     border: 1px solid rgba(84, 84, 88, 0.7);
     border-radius: 8px;
@@ -177,19 +160,13 @@ QCheckBox {
     spacing: 7px;
     color: #f5f5f7;
 }
-QCheckBox::indicator {
-    width: 16px;
-    height: 16px;
-    border-radius: 5px;
-    border: 1px solid rgba(142, 142, 147, 0.65);
-    background: #2c2c2e;
-}
-QCheckBox::indicator:checked {
-    background: #0a84ff;
-    border-color: #0a84ff;
+QCheckBox::indicator:unchecked {
+    background: #253140;
+    border-radius: 4px;
+    border: 1px solid #728399;
 }
 QProgressBar {
-    background: #2c2c2e;
+    background: #253140;
     border: none;
     border-radius: 6px;
     height: 18px;
@@ -204,14 +181,14 @@ QProgressBar::chunk {
 }
 QHeaderView::section {
     color: rgba(235, 235, 245, 0.65);
-    background: #1c1c1e;
+    background: #19212d;
     padding: 6px 8px;
     border: none;
     border-bottom: 1px solid rgba(84, 84, 88, 0.45);
     font-weight: 600;
 }
 QTableWidget, QPlainTextEdit {
-    background: #141416;
+    background: #121923;
     border: 1px solid rgba(84, 84, 88, 0.45);
     border-radius: 10px;
     gridline-color: rgba(84, 84, 88, 0.30);
@@ -242,12 +219,13 @@ QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {
 class WorkbenchWindow(QMainWindow):
     frame_received = Signal(int, object, object, object)
     state_received = Signal(int, str)
-    tuning_finished = Signal(int, str, object)
 
     def __init__(self, config, *, autostart=True):
         super().__init__()
         self.config = config
         self.reader = SQLiteReader(config.storage["db_path"])
+        self.editor = RecordingEditor(self.reader.path)
+        self.recording_id = None
         self.registry = RegistryModel()
         self.generation = 0
         self.session_uid = None
@@ -258,30 +236,18 @@ class WorkbenchWindow(QMainWindow):
         self._rx_bytes_prev = 0
         self._rx_bytes_at = monotonic()
         self._rx_kbps = 0.0
-        self.pending = {}
-        self.capture = self.result = None
-        self.capture_deadline = None
-        self.tuning_busy = False
-        self.ram_batch = deque()
-        self.ram_applied = 0
-        self.batch_seq = None
         self.logs_dirty = False
-        # SIL is CPU-bound. Keep the interpreter running heartbeats independent.
-        self.pool = ProcessPoolExecutor(max_workers=1, mp_context=get_context("spawn"),
-                                        initializer=init_tuner_worker)
         self.setWindowTitle("RoboMaster RTT 工作台")
         self.resize(1280, 900)
         self.setStyleSheet(STYLE)
         root = QWidget()
         base = QVBoxLayout(root)
         base.setContentsMargins(16, 12, 16, 12)
-        header = QHBoxLayout()
+        controls = QWidget()
+        header = QHBoxLayout(controls)
+        header.setContentsMargins(8, 0, 0, 0)
         header.setSpacing(10)
-        app_title = QLabel("RoboMaster RTT Studio")
-        app_title.setObjectName("appTitle")
-        header.addWidget(app_title)
-        header.addStretch()
-        transport_pill = QLabel(config.transport.upper())
+        transport_pill = QLabel("仿真" if config.transport == "sim" else config.transport.upper())
         transport_pill.setObjectName("transportPill")
         header.addWidget(transport_pill)
         self.profile = QComboBox()
@@ -294,13 +260,28 @@ class WorkbenchWindow(QMainWindow):
             header.addWidget(self.profile)
         else:
             self.profile.hide()
-        base.addLayout(header)
         self.tabs = QTabWidget()
-        self.monitor, self.timeline, self.tuning = MonitorWidget(), TimelineWidget(), TuningWidget()
+        self.monitor, self.timeline = MonitorWidget(), TimelineWidget()
+        header.insertWidget(0, self.monitor.connection)
+        self.tabs.setCornerWidget(controls)
         self.tabs.addTab(self.monitor, "电机与波形")
         self.shooter_tab_index = self.tabs.addTab(self.monitor.shooter_tab, "发射机构")
         self.supcap_tab_index = self.tabs.addTab(self.monitor.supcap_tab, "超级电容")
         self.tabs.addTab(self.timeline, "运行日志")
+        self.replay = ReplayWidget(self.reader, self.editor)
+        self.tabs.addTab(self.replay, "历史回放")
+        self.tabs.currentChanged.connect(self._tab_changed)
+        self.note = QLineEdit()
+        self.note.setPlaceholderText("录制备注（选填）")
+        self.note.setMaximumWidth(165)
+        self.record = QPushButton("开始录制")
+        self.record.setEnabled(False)
+        self.record.clicked.connect(self._record)
+        header.insertWidget(0, self.note)
+        header.insertWidget(1, self.record)
+        self.timeline.review.clicked.connect(self._review)
+        self.monitor.review.clicked.connect(self._last_fault)
+        self.record_error = ""
         self.tabs.setTabVisible(self.shooter_tab_index, False)
         self.tabs.setTabVisible(self.supcap_tab_index, False)
         base.addWidget(self.tabs)
@@ -308,15 +289,8 @@ class WorkbenchWindow(QMainWindow):
 
         self.frame_received.connect(self._on_frame)
         self.state_received.connect(self._on_state)
-        self.tuning_finished.connect(self._on_tuned)
         self.timeline.selected.connect(self._inspect)
         self.timeline.filter_changed.connect(self._mark_logs_dirty)
-        self.tuning.set_requested.connect(self._set_param)
-        self.tuning.reset_requested.connect(lambda: self._send(Msg.RESET_PARAMS))
-        self.tuning.sweep_requested.connect(self._start_sweep)
-        self.tuning.stop_requested.connect(lambda: self._send(Msg.SWEEP_STOP))
-        self.tuning.apply_requested.connect(self._apply)
-        self.tuning.export_requested.connect(self._export)
         self.monitor.subscription_changed.connect(self._set_subscription)
         self.profile.currentIndexChanged.connect(self._connect)
         self.plot_timer = QTimer(self, interval=33)
@@ -327,6 +301,77 @@ class WorkbenchWindow(QMainWindow):
         self.timer.start()
         if autostart:
             self._connect()
+
+    def _tab_changed(self, *_):
+        historical = self.tabs.currentWidget() == self.replay
+        self.profile.setEnabled(not historical and self.recording_id is None)
+        self.record.setEnabled(self.recording_id is not None or (self.ready and not historical))
+        if historical:
+            self.replay.reload()
+        else:
+            self.replay.pause()
+
+    def _record(self):
+        if self.recording_id is not None:
+            self._finish_recording("manual")
+            return
+        if not self.ready or self.tabs.currentWidget() == self.replay:
+            return
+        self.record_error = ""
+        try:
+            self.recording_id = self.editor.start(self.session_uid, self.note.text())
+        except (sqlite3.Error, ValueError) as exc:
+            self.record_error = f"录制失败 · {exc}"
+            return
+        self.started = monotonic()
+        self.record.setText("停止录制  00:00")
+        self.record.setStyleSheet("background: #a92d42; color: white;")
+        self.note.setReadOnly(True)
+        self.note.setCursorPosition(0)
+        self.note.setToolTip(self.note.text())
+        self.profile.setEnabled(False)
+
+    def _finish_recording(self, reason):
+        if self.recording_id is None:
+            return
+        try:
+            self.editor.stop(self.session_uid, self.recording_id, reason)
+        except sqlite3.Error as exc:
+            self.record_error = f"停止录制失败 · {exc}"
+            return
+        self.record_error = ""
+        rid, self.recording_id = self.recording_id, None
+        self.record.setText("开始录制")
+        self.record.setStyleSheet("")
+        self.note.setReadOnly(False)
+        self.note.clear()
+        self.note.setToolTip("")
+        historical = self.tabs.currentWidget() == self.replay
+        self.profile.setEnabled(not historical)
+        self.record.setEnabled(self.ready and not historical)
+        if historical:
+            self.replay.reload(rid)
+
+    def _review(self):
+        index = self.timeline.log_list.currentRow()
+        if index >= 0:
+            row = self.timeline._rows[index]
+            self._show_window(row[1], row[0])
+
+    def _last_fault(self):
+        if self.session_uid:
+            faults = self.reader.get_recent_faults(self.session_uid, limit=1)
+            if faults:
+                self._show_window(faults[0]["mcu_ms"], faults[0]["seq"])
+
+    def _show_window(self, ms, seq):
+        self.tabs.setCurrentWidget(self.replay)
+        self.replay.reload(session_uid=self.session_uid)
+        index = next((i for i, event in enumerate(self.replay.events, 1) if event["seq"] == seq), -1)
+        if index < 0:
+            self.replay.faults.addItem(f"日志定位  {ms} ms", ms)
+            index = self.replay.faults.count() - 1
+        self.replay.faults.setCurrentIndex(index)
 
     def _close_transport(self):
         if self.watcher is not None:
@@ -356,6 +401,10 @@ class WorkbenchWindow(QMainWindow):
         self.watcher.start()
 
     def _reset_session(self, uid):
+        self._finish_recording("reboot")
+        self.record.setEnabled(False)
+        self.monitor.review.hide()
+        self.monitor.summary.clear()
         self.ready = False
         self.session_uid = uid
         self.registry = RegistryModel()
@@ -364,38 +413,28 @@ class WorkbenchWindow(QMainWindow):
         self._rx_bytes_prev = 0
         self._rx_bytes_at = monotonic()
         self._rx_kbps = 0.0
-        self.pending.clear()
-        self.ram_batch.clear()
-        self.ram_applied = 0
-        self.batch_seq = None
-        self.capture = self.result = None
-        self.capture_deadline = None
-        self.tuning_busy = False
-        self.tuning.metrics.setRowCount(0)
         self.monitor.rebuild(dict(vehicle="等待车辆", motors=[], has_referee=False))
         self.tabs.setTabVisible(self.shooter_tab_index, False)
         self.tabs.setTabVisible(self.supcap_tab_index, False)
         self.monitor.referee.setText("等待车辆注册表")
-        self.monitor.health.setText("Boot ID —  |  运行时间 — ms  |  帧率 — /s  |  丢包 —")
-        self.tuning.rebuild(dict(params=[], sweep=None), {})
-        self.tuning.status.setText("等待车辆注册表")
+        self.monitor.health.clear()
+        self.monitor.health.setToolTip("")
         self.timeline.render([])
         self.timeline.details.clear()
-        self._enable()
 
     def _on_state(self, generation, state):
         if generation != self.generation:
             return
-        self.monitor.connection.setText(state)
-        if state != "已连接":
+        connected = state == "已连接"
+        self.monitor.connection.setToolTip(state)
+        self.monitor.connection.setText("●  已连接" if connected else state.split(" · ")[0])
+        self.monitor.connection.setStyleSheet("color: #52dfaf" if connected else "color: #ffc466")
+        self.monitor.sub_panel.setEnabled(connected)
+        self.monitor.motor_area.setEnabled(connected)
+        if not connected:
+            self._finish_recording("disconnected")
+            self.record.setEnabled(False)
             self.ready = False
-            if self.capture is not None or self.pending or self.ram_batch:
-                self.tuning.status.setText("连接已中断，未确认操作已取消")
-            self.capture = self.capture_deadline = None
-            self.pending.clear()
-            self.ram_batch.clear()
-            self.batch_seq = None
-        self._enable()
 
     def _on_frame(self, generation, point, msg, data):
         if generation != self.generation:
@@ -408,11 +447,10 @@ class WorkbenchWindow(QMainWindow):
         edges = self.registry.apply(msg, data)
         if msg == Msg.MANIFEST:
             self.ready = True
+            self.record.setEnabled(self.tabs.currentWidget() != self.replay or self.recording_id is not None)
             descriptors = ("vehicle", "board_role", "cap_stream_mask",
-                           "motors", "params", "has_referee", "sweep")
+                           "motors", "params", "has_referee")
             if previous is None or any(previous.get(k) != data.get(k) for k in descriptors):
-                self.result = None
-                self.tuning.metrics.setRowCount(0)
                 self.monitor.rebuild(data)
                 caps = int(data.get("cap_stream_mask", 0))
                 self.tabs.setTabVisible(self.shooter_tab_index, bool(caps & Stream.SHOOTER))
@@ -425,8 +463,6 @@ class WorkbenchWindow(QMainWindow):
                     self.monitor.update_shooter(point.mcu_ms, self.registry.shooter)
                 if self.registry.supcap:
                     self.monitor.update_supcap(point.mcu_ms, self.registry.supcap)
-                self.tuning.rebuild(data, self.registry.params)
-            self._enable()
         elif msg == Msg.MOTOR_BATCH:
             self.monitor.update_motors(point.mcu_ms, data)
         elif msg == Msg.REFEREE and (previous is None or previous["has_referee"]):
@@ -435,35 +471,8 @@ class WorkbenchWindow(QMainWindow):
             self.monitor.update_shooter(point.mcu_ms, data)
         elif msg == Msg.SUPCAP:
             self.monitor.update_supcap(point.mcu_ms, data)
-        elif msg == Msg.PARAM_SNAPSHOT:
-            self.tuning.update_values(self.registry.params, update_editor=True)
-        elif msg == Msg.ACK:
-            self._ack(data)
-        elif msg == Msg.SYSID_CHUNK and self.capture is not None:
-            self._ingest(data)
         if msg == Msg.LOG or point.gap or point.new_boot or edges:
             self.logs_dirty = True
-
-    def _enable(self):
-        manifest = self.registry.manifest
-        self.tuning.enable(self.ready, bool(manifest and manifest["sweep"]),
-                           self.capture is not None, self.result is not None,
-                           self.tuning_busy or bool(self.pending) or bool(self.ram_batch))
-
-    def _send(self, command, payload=b""):
-        try:
-            if self.watcher is None or not self.ready:
-                raise ConnectionError("车辆尚未就绪")
-            seq = self.watcher.send(command, payload)
-        except (OSError, ValueError) as exc:
-            self.tuning.status.setText(str(exc))
-            return False
-        self.pending[seq] = (command, monotonic() + 1.0, payload)
-        self._enable()
-        return seq
-
-    def _set_param(self, key, value):
-        self._send(Msg.SET_PARAM, pack("<Hf", key, value))
 
     def _set_subscription(self, stream_mask, motor_mask):
         if self.watcher is None or not self.ready:
@@ -471,135 +480,9 @@ class WorkbenchWindow(QMainWindow):
         try:
             self.watcher.send(Msg.SET_SUBSCRIPTION, pack("<HI", stream_mask, motor_mask))
         except (OSError, ValueError) as exc:
-            self.monitor.connection.setText(f"订阅下发失败 · {exc}")
-
-    def _ack(self, data):
-        seq = data["request_seq"]
-        pending = self.pending.get(seq)
-        if pending is None:
-            return
-        command, _, payload = pending
-        if data["command"] != command or (command == Msg.SET_PARAM and
-                                          data["id"] != int.from_bytes(payload[:2], "little")):
-            return
-        del self.pending[seq]
-        batch = seq == self.batch_seq
-        if batch:
-            self.batch_seq = None
-        status = Status(data["status"])
-        if status != Status.OK:
-            suffix = f"，已下发 {self.ram_applied} 项" if batch else ""
-            self.tuning.status.setText(f"{command.name} 被车端拒绝 · {status.name}{suffix}")
-            self.ram_batch.clear()
-            if command == Msg.SWEEP_START:
-                self.capture = self.capture_deadline = None
-        elif command == Msg.SET_PARAM:
-            self.tuning.update_values({data["id"]: data["effective"]}, update_editor=True)
-            clamped = "（已钳位）" if data["clamped"] else ""
-            self.tuning.status.setText(f"RAM 生效值 {data['effective']:.7g}{clamped}")
-            if batch:
-                self.ram_applied += 1
-                if data["clamped"] or pack("<f", data["effective"]) != payload[2:]:
-                    self.tuning.status.setText(f"整定下发中止 · 第 {self.ram_applied} 项与请求值不符")
-                    self.ram_batch.clear()
-                elif self.ram_batch:
-                    self._next_ram()
-                else:
-                    self.tuning.status.setText(f"已确认 {self.ram_applied} 项 RAM 整定值")
-        elif command == Msg.RESET_PARAMS:
-            self.tuning.status.setText("已恢复上电 RAM 基线")
-        elif command == Msg.SWEEP_START:
-            self.tuning.status.setText("采集中 · 0 / 15000，采样周期 1 ms")
-        self._enable()
-
-    def _start_sweep(self, amplitude_nm):
-        if self.capture is not None or self.tuning_busy:
-            return
-        self.capture = SweepCapture()
-        self.capture_deadline = monotonic() + 22
-        self.result = None
-        self.tuning.metrics.setRowCount(0)
-        if not self._send(Msg.SWEEP_START, pack("<f", amplitude_nm)):
-            self.capture = self.capture_deadline = None
-        self._enable()
-
-    def _ingest(self, data):
-        try:
-            complete = self.capture.ingest(data)
-        except ValueError as exc:
-            self.capture = self.capture_deadline = None
-            if "samples" in data:
-                self._send(Msg.SWEEP_STOP)
-            self.tuning.status.setText(str(exc))
-            self._enable()
-            return
-        if not complete:
-            self.tuning.status.setText(f"采集中 · {len(self.capture.samples)} / 15000，采样周期 1 ms")
-            return
-        manifest = self.registry.manifest
-        gains = {p["name"]: self.registry.params[p["id"]] for p in manifest["params"]}
-        future = self.pool.submit(identify_and_tune, self.capture, manifest["sweep"], current_gains=gains)
-        generation, uid = self.generation, self.session_uid
-        self.capture = self.capture_deadline = None
-        self.tuning_busy = True
-        self.tuning.status.setText("正在辨识模型和运行 SIL 鲁棒整定")
-        self._enable()
-
-        def finished(job):
-            try:
-                outcome = job.result()
-            except Exception as exc:
-                outcome = exc
-            self.tuning_finished.emit(generation, uid, outcome)
-
-        future.add_done_callback(finished)
-
-    def _on_tuned(self, generation, uid, result):
-        if generation != self.generation or uid != self.session_uid:
-            return
-        self.tuning_busy = False
-        if isinstance(result, Exception):
-            self.tuning.status.setText(f"整定失败 · {result}")
-        else:
-            self.result = result
-            self.tuning.show_result(result)
-            detail = result.identification
-            self.tuning.status.setText(
-                f"整定完成 · {result.tuning.evaluations} 次 SIL 评估  |  "
-                f"辨识采用延迟 {detail['delay_ms']:.1f} ms  |  原始残差 {detail['residual_rms_nm']:.4f} N*m")
-        self._enable()
-
-    def _apply(self):
-        try:
-            self.ram_batch.extend(ram_updates(self.result, self.registry.manifest))
-        except ValueError as exc:
-            self.tuning.status.setText(str(exc))
-            return
-        self.ram_applied = 0
-        self._next_ram()
-
-    def _next_ram(self):
-        key, value = self.ram_batch[0]
-        seq = self._send(Msg.SET_PARAM, pack("<Hf", key, value))
-        if seq is False:
-            self.ram_batch.clear()
-            self._enable()
-        else:
-            self.batch_seq = seq
-            self.ram_batch.popleft()
-
-    def _export(self):
-        if self.result is None:
-            return
-        name, _ = QFileDialog.getSaveFileName(self, "导出 C99 参数头文件",
-                                             "gimbal_params_generated.h", "C header (*.h)")
-        if name:
-            try:
-                Path(name).write_text(self.result.header, encoding="ascii")
-            except OSError as exc:
-                self.tuning.status.setText(f"导出失败 · {exc}")
-            else:
-                self.tuning.status.setText(f"已导出 {name}")
+            self.monitor.connection.setText("订阅下发失败")
+            self.monitor.connection.setStyleSheet("color: #ff907b")
+            self.monitor.connection.setToolTip(str(exc))
 
     def _mark_logs_dirty(self, *_):
         self.logs_dirty = True
@@ -622,6 +505,7 @@ class WorkbenchWindow(QMainWindow):
             message = (f"缺失 seq {details['first_seq']}–{details['last_seq']}，共 {details['missed']} 帧"
                        if kind == "GAP_EVENT" else details.get("message", details.get("name", kind)))
             rows.append((event["seq"], event["mcu_ms"], severity, kind, message))
+        self.monitor.review.setVisible(bool(self.reader.get_recent_faults(self.session_uid, limit=1)))
         self.timeline.render(sorted((r for r in rows if keyword in f"{r[3]} {r[4]}".casefold()),
                                     key=lambda r: (r[0], r[1])))
 
@@ -633,22 +517,9 @@ class WorkbenchWindow(QMainWindow):
 
     def _refresh(self):
         now = monotonic()
-        if self.capture_deadline is not None and now >= self.capture_deadline:
-            self.capture = self.capture_deadline = None
-            self._send(Msg.SWEEP_STOP)
-            self.tuning.status.setText("扫频等待超时，已请求停止")
-            self._enable()
-        for seq, (command, deadline, _) in list(self.pending.items()):
-            if now < deadline:
-                continue
-            del self.pending[seq]
-            self.batch_seq = None
-            self.ram_batch.clear()
-            if command == Msg.SWEEP_START:
-                self.capture = self.capture_deadline = None
-                self._send(Msg.SWEEP_STOP)
-            self.tuning.status.setText(f"{command.name} ACK 超时 · 车端生效状态待确认")
-            self._enable()
+        if self.recording_id is not None:
+            minutes, seconds = divmod(int(now - self.started), 60)
+            self.record.setText(f"停止录制  {minutes:02d}:{seconds:02d}")
         if self.point:
             now_ms = time_ns() // 1_000_000
             while self.arrivals and self.arrivals[0] <= now_ms - 1000:
@@ -662,19 +533,41 @@ class WorkbenchWindow(QMainWindow):
                     self._rx_bytes_at = now
             h = self.registry.health or {}
             manifest = self.registry.manifest or {}
+            current = [m for key, m in self.registry.motors.items()
+                       if self.ready and key in self.monitor.cards
+                       and self.monitor.cards[key].receiving]
+            faults = sum(bool(m["fault_code"]) for m in current)
+            offline = sum(not m["online"] for m in current)
+            overview = []
+            total = len(self.monitor.cards)
+            if total:
+                overview.append(f"电机在线 {len(current)-offline}/{total}")
+            cap = self.registry.supcap
+            if cap and cap["online"] and self.monitor.stream_checks[Stream.SUPCAP].isChecked():
+                overview.append(f"底盘 {cap['chassis_power_w']:.0f} / {cap['final_limit_w']:.0f} W")
+                overview.append(f"超电 {cap['cap_energy_pct']:.0f}%")
+            if self.registry.shooter and self.monitor.stream_checks[Stream.SHOOTER].isChecked():
+                shooter = self.registry.shooter
+                overview.append(f"发射热量 {shooter['heat']}/{shooter['heat_limit']}")
+            self.monitor.summary.setText("     ".join(overview) if self.ready else "等待连接")
+            warning = f"故障 {faults}   离线 {offline}" if faults or offline else ""
+            self.monitor.alert.setText(self.record_error or warning)
             self.monitor.health.setText(
-                f"Boot ID {self.point.boot_id}  |  运行 {self.point.mcu_ms} ms  |  "
-                f"{len(self.arrivals)} 帧/s  |  带宽 {self._rx_kbps:.1f} KB/s  |  丢包 {self.point.dropped_frames}  |  "
-                f"上电队列丢弃 {manifest.get('boot_dropped_frames', '—')}  |  "
-                f"CPU {number(h.get('cpu_pct'), 1)}%  |  CAN 错误 {h.get('can_error_count', '—')}")
+                f"{len(self.arrivals)} 帧/s     {self._rx_kbps:.1f} KB/s     "
+                f"丢包 {self.point.dropped_frames}     CPU {number(h.get('cpu_pct'), 1)}%     "
+                f"CAN 错误 {h.get('can_error_count', '—')}")
+            self.monitor.health.setToolTip(
+                f"Boot ID {self.point.boot_id}  ·  运行 {self.point.mcu_ms} ms  ·  "
+                f"上电队列丢弃 {manifest.get('boot_dropped_frames', '—')}")
         if self.session_uid is not None and self.logs_dirty:
             self.logs_dirty = False
             self._paint_logs()
 
     def closeEvent(self, event):
+        self._finish_recording("closed")
+        self.replay.pause()
         self.generation += 1
         self.plot_timer.stop()
         self.timer.stop()
         self._close_transport()
-        self.pool.shutdown(wait=False, cancel_futures=True)
         super().closeEvent(event)

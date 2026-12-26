@@ -70,8 +70,9 @@ class RttWatcher:
         self.db_path = db_path
         self.interval_s = reconnect_interval_ms / 1000.0
         self.heartbeat_s = heartbeat_interval_ms / 1000.0
-        # 200 ms 是扫频安全看门狗；普通只读无线监控链路允许最高 1.5 s 无线抖动再判重连。
-        self.dead_s = max(1.5, heartbeat_timeout_ms / 1000.0)
+        # 普通只读无线监控链路允许最高 1.5 s 无线抖动再判重连。
+        self.timeout_s = heartbeat_timeout_ms / 1000.0
+        self.dead_s = max(1.5, self.timeout_s)
         self.on_frame = on_frame
         self.on_state = on_state
         self._halt = Event()
@@ -94,8 +95,7 @@ class RttWatcher:
         return self._seq
 
     def send(self, command: Msg, payload: bytes = b"") -> int:
-        if command not in (Msg.SET_PARAM, Msg.RESET_PARAMS, Msg.SWEEP_START,
-                           Msg.SWEEP_STOP, Msg.SET_SUBSCRIPTION):
+        if command != Msg.SET_SUBSCRIPTION:
             raise ValueError("Unsupported command from the desktop")
         with self._lock:
             if self._boot_id is None or self._halt.is_set():
@@ -112,6 +112,8 @@ class RttWatcher:
             self._queued.clear()
 
     def _send_link_frame(self, command, boot_id):
+        if command != Msg.GET_MANIFEST:
+            raise ValueError("仅允许请求注册表")
         with self._lock:
             frame = Frame(command, boot_id, self._next_seq(), 0)
         self.transport.write(encode_frame(frame))
@@ -131,6 +133,7 @@ class RttWatcher:
                 finally:
                     self._boot()
                     self.transport.close()
+                    storage.interrupted()
                 self._halt.wait(self.interval_s)
         except Exception as exc:
             self.on_state(f"采集失败 · {exc}")
@@ -141,7 +144,7 @@ class RttWatcher:
     def _consume(self, storage):
         boot, uid = None, None
         decoder = StreamDecoder()
-        heartbeat_at = request_at = last_rx = monotonic()
+        request_at = last_rx = monotonic()
         while not self._halt.is_set():
             now = monotonic()
             if boot is not None and now - last_rx > self.dead_s:
@@ -154,9 +157,6 @@ class RttWatcher:
                 self._send_link_frame(Msg.GET_MANIFEST, 0)
                 request_at = now + max(0.5, self.interval_s)
             if boot is not None:
-                if now >= heartbeat_at:
-                    self._send_link_frame(Msg.HEARTBEAT, boot)
-                    heartbeat_at = now + self.heartbeat_s
                 with self._lock:
                     batch = list(self._queued)
                     self._queued.clear()
@@ -181,6 +181,5 @@ class RttWatcher:
                     if boot != point.boot_id:
                         boot = point.boot_id
                         self._boot(boot)
-                    heartbeat_at = last_rx
                     self.on_state("已连接")
                 self.on_frame(point, msg, data)

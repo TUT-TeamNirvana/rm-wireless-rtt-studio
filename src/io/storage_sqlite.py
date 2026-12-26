@@ -6,6 +6,8 @@ from math import isfinite
 from pathlib import Path
 import sqlite3
 
+from .history import HistoryQueries
+from .archive import ARCHIVE_SCHEMA, CaptureArchive
 from ..core.protocol import LEVELS, Msg, ProtocolError, decode_payload
 from ..core.registry_model import RegistryModel
 from ..core.timeline import TimelineTracker
@@ -35,6 +37,7 @@ CREATE TABLE IF NOT EXISTS telemetry_snapshots (
 );
 CREATE INDEX IF NOT EXISTS logs_time ON rtt_logs(session_uid, mcu_ms, seq);
 CREATE INDEX IF NOT EXISTS events_time ON system_events(session_uid, mcu_ms, seq);
+CREATE INDEX IF NOT EXISTS latest_kind ON telemetry_snapshots(session_uid,kind,seq);
 CREATE INDEX IF NOT EXISTS snapshots_time ON telemetry_snapshots(session_uid, mcu_ms, seq);
 """
 
@@ -62,30 +65,55 @@ class SQLiteStorage:
         self.connection.execute("PRAGMA journal_mode=WAL")
         self.connection.execute("PRAGMA foreign_keys=ON")
         self.connection.execute("PRAGMA synchronous=NORMAL")
-        self.connection.executescript(SCHEMA)
+        self.connection.executescript(SCHEMA + ARCHIVE_SCHEMA)
+        self.archive = CaptureArchive(self.connection)
         self.timeline = TimelineTracker()
         self.registry = RegistryModel()
 
+    def interrupted(self, reason="disconnected"):
+        with self.connection:
+            if self.timeline.current:
+                self.archive.interrupt(self.timeline.current.session_uid, reason)
+
     def close(self):
+        self.interrupted("closed")
         self.connection.close()
 
     def append_batch(self, frames, host_ts_ms: int):
         accepted = []
+        progress = None
         with self.connection:
             for frame in frames:
                 try:
                     payload = decode_payload(frame)
                 except ProtocolError as exc:
                     payload = exc
+                previous = self.timeline.current
                 point = self.timeline.observe(frame, host_ts_ms)
                 if point is None:
                     continue
                 if point.new_boot:
+                    if progress:
+                        self._progress(progress)
+                        progress = None
+                    if previous:
+                        self.archive.interrupt(previous.session_uid, "reboot")
+                    self.archive = CaptureArchive(self.connection)
                     self.registry = RegistryModel()
+                else:
+                    progress = point
                 self._append(point, frame.msg_type, payload)
                 if not isinstance(payload, ProtocolError):
                     accepted.append((point, frame.msg_type, payload))
+            # 新会话首帧已由 INSERT 写入，后续只需保存每个会话最后一帧的进度。
+            if progress:
+                self._progress(progress)
         return accepted
+
+    def _progress(self, p):
+        self.connection.execute("""UPDATE boot_sessions SET last_seq=?, last_mcu_ms=?, dropped_frames=?
+                                   WHERE session_uid=?""",
+                                (p.seq, p.mcu_ms, p.dropped_frames, p.session_uid))
 
     def _append(self, p, msg, body):
         db = self.connection
@@ -101,15 +129,12 @@ class SQLiteStorage:
                        VALUES (?, ?, ?, ?, ?, ?, ?)""",
                        (p.session_uid, p.boot_id, p.host_ts_ms, p.seq, p.mcu_ms, p.seq, p.mcu_ms))
             event("BOOT", {"boot_id": p.boot_id})
-        else:
-            db.execute("""UPDATE boot_sessions SET last_seq=?, last_mcu_ms=?, dropped_frames=?
-                       WHERE session_uid=?""",
-                       (p.seq, p.mcu_ms, p.dropped_frames, p.session_uid))
         if p.gap:
             event("GAP_EVENT", p.gap)
         if isinstance(body, ProtocolError):
             event("MALFORMED_PAYLOAD", {"message": str(body)})
             return
+        self.archive.append(p, msg, body)
         for kind, details in self.registry.apply(msg, body):
             event(kind, details)
         if msg == Msg.MANIFEST:
@@ -125,7 +150,7 @@ class SQLiteStorage:
                        (*base, msg.name, _json(body)))
 
 
-class SQLiteReader:
+class SQLiteReader(HistoryQueries):
     """Open every query with SQLite's read-only URI and query_only guard."""
     def __init__(self, path: str | Path):
         self.path = Path(path).resolve()

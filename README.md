@@ -1,6 +1,8 @@
-# rm-wireless-rtt-studio（RoboMaster 无线 RTT 调参与诊断工作台）
+# RoboMaster 无线 RTT 监控与独立整定
 
-在 Windows 上用一条双向 RTT 二进制通道监视整车、修改 RAM 参数、采集云台原始数据并向本地 AI 暴露只读 MCP 时序诊断端口。没有开发板时，可从虚拟步兵或双关节台开始。工作台不会烧写 Flash。
+比赛工程在根目录。固件只输出日志、遥测和参数快照，下行仅接受注册表请求和遥测订阅。编译比赛固件时只链接 `rm_rtt`。无需安装 SIL，也没有切换为整定模式的命令或编译开关。
+
+[整定工程](tuning/README.md) 在 `tuning/`。在线改 RAM 和扫频需要单独构建的整定固件及专用客户端。离线 SIL 窗口只读文件。两套程序沿用同一 SQLite 格式，AI 通过只读 MCP 查询历史和当前数据。访问同一探针时先关闭另一个采集程序。
 
 > **给其他 AI Agent 的部署与自动接入说明**：直接阅读 [AI_DEPLOY.md](AI_DEPLOY.md)（最新一键部署、板型声明、按需订阅、发射/超电遥测、日志桥接、独立 EXE 打包与 MCP 排错全流程）及 [AGENTS.md](AGENTS.md)。
 
@@ -18,22 +20,41 @@ uv run rm-wireless-rtt-studio qt --transport sim --profile infantry
 
 在右上角切换为关节测试台，或直接运行 `uv run rm-wireless-rtt-studio qt --transport sim --profile joint`（兼容旧命令别名 `rm-rtt-workbench`）。从无头测试切回桌面前运行 `Remove-Item Env:QT_QPA_PLATFORM -ErrorAction SilentlyContinue`。
 
-- 步兵有 4 个底盘 M3508、Yaw GM6020、Pitch DM4310、2 个摩擦轮和裁判系统。关节台只有 2 张卡片。仅 Pitch 或第一个关节使用动力学模型，其余通道是演示状态。
-- 勾选电机的“显示波形”，切换角度、角速度、限幅前期望力矩、实际输出力矩或温度。每条曲线保留最近 1000 个遥测点。显示刷新周期 100 ms，仿真常规遥测周期 20 ms，扫频原始数据周期 1 ms。
-- 在“上电时序”按级别、标签或内容筛选。选中日志可看同一会话前后 500 ms 的快照，波形竖线标出对应时刻。老数据可能已离开实时曲线窗口。
-- 在“RAM 调参与扫频”修改单项后点击下发，核对车端确认值。恢复基线会重置全部注册参数。批量写入逐项确认，中途失败时前面已确认的值仍然生效，必要时恢复基线。
+- 步兵有 4 个底盘 M3508、Yaw GM6020、Pitch DM4310、2 个摩擦轮和裁判系统。关节台只有 2 台电机。监控版模拟数据用于展示界面，电机默认静止。需要动力学模型时使用整定版。
+- 连接后直接查看电机表和波形，优先显示 Pitch。勾选电机名称叠加对比，切换通道查看角度、角速度、期望力矩、实际力矩或温度。将鼠标停在电机名称上查看型号和总线 ID。
+- 点击“放大波形”隐藏电机表。点击“暂停”只冻结显示，点击“恢复实时”或双击波形继续。曲线最多保留最近 30 秒、每通道 4096 个原始点。
+- “传输设置”控制车端发送的数据，取消勾选会停传。只想隐藏曲线时，在电机表取消勾选即可。悬停在帧率上可查看启动编号、运行时间和上电丢帧数。
+- 在“运行日志”按级别、标签或内容筛选。选中日志可看同一会话前后 500 ms 的快照，波形竖线标出对应时刻。老数据可能已离开实时曲线窗口。
+- 顶部只需填写一个可选的录制备注，点击“开始录制”，结束时点击“停止录制”。后台照常入库，录制保存起止帧，未订阅的数据无法补录。断开、重启或正常退出会结束本段。
+- “历史回放”可选录制或整次上电，修改备注、选择数据源和通道、播放、拖动定位并导出遥测 CSV。回放只读，后台仍继续采集。点击“刷新”获取正在进行的记录的最新范围。界面列出最近 1000 次上电，每段最多列出最近 500 条告警，MCP 可按编号或分页查询。
+- 点“最近故障”或在日志中选中一行后点“回看前后 5 秒”。在历史页面也可选择故障并复制相关信息。范围受会话、录制边界和已采集数据限制。
+- 录制以数据库提交时的序号为界，不按点击时间猜测车端时刻。只有实际收到的 RAM 快照和成功确认值可追溯。没有自动清理策略，请留意磁盘余量。
+
+## 独立 Qt 云台仿真与一键整定
+
+在仓库根目录运行，使用 tuning 独立环境和锁定的 SIL 子模块。首次运行需要 CMake 和 C 编译器。无需启动 RTT 工作台、MCP 服务或浏览器。
+
+```sh
+uv sync --extra dev
+uv run --project tuning rm-gimbal-sil-qt
+```
+
+1. **直接整定**。启动自动仿真示例 Pitch 模型，点击“一键整定”即可。默认使用原版 Optuna 搜索，种子 42，32 次闭环评估。高级设置可调评估次数、增益、前馈和力矩上限。
+2. **使用自己的数据**。先点“读取 RTT 扫频记录”选择 SQLite 文件及完整扫频，自动使用车端登记的扫频力矩上限。也可导入固定底盘、纯力矩模式、1 ms 采样和 2 ms 指令延迟的连续七列 CSV，先在高级设置中确认力矩上限。字段为 `t_ms,theta_ref,theta_imu,omega_imu,theta_enc,omega_enc,tau_cmd`。普通遥测导出和仿真响应 CSV 不适用于辨识。导入后自动完成模型辨识和回放，再点“一键整定”。
+3. **查看结果**。左侧显示标准工况的 5 Hz 跟踪误差和综合成本，顶部对比当前场景的同输入复测结果。标准测试含标称、惯量增减 20%、延迟 3 ms。切换阶跃、正弦、扫频后点“运行仿真”，可在图表菜单查看力矩分解及对应的频率响应。仿真保留 2 ms 延迟和非零陀螺仪噪声。
+4. **选择结果**。可恢复最近一次整定前的参数，或在右上角导出实验报告、控制参数头文件和逐毫秒仿真波形。改动增益后需重新运行。结果仅应用于离线仿真，程序不连接设备，不写入固件。
 
 ## 架构和数据边界
 
 1. MCU 在 0 ms 初始化静态队列。主机请求注册表后，MCU 先输出积压帧，再发描述表和 RAM 快照。
-2. `src/io` 的 RttWatcher 在后台守候 TCP 或虚拟车，默认每 150 ms 重试。连接后立即请求注册表，收到后每 50 ms 发心跳。断开时清除待发命令。OpenOCD 子进程仅在托管模式下由工作台启动和关闭。
-3. `src/core` 解帧、跟踪时间、实例化状态、校验扫频并调用 SIL。首次收帧、boot_id 改变、序号和 MCU 时间同时回退都会创建新 session_uid。重复序号丢弃。跳号产生 GAP_EVENT，按缺失数累计。主机时间使用 Unix 毫秒。
-4. SQLite 用 WAL 让写入和只读查询同时进行。默认库为 `build/workbench.sqlite3`，相对路径以 TOML 所在目录解析。boot_sessions 保存注册表，rtt_logs 保存日志，system_events 记录上电、缺帧、上下线、故障和看门狗，telemetry_snapshots 保存电机、裁判和健康数据。原始扫频在内存采集，不会自动归档到这四张表。数据库无自动清理策略。
-5. `src/app` 的 Qt 主线程负责交互，整定在独立进程运行。MCP 是另一个只读进程。Hatchling 将 src 映射为 rm_rtt_workbench，可编辑安装用构建钩子映射包名。不要将 src 放进 PYTHONPATH。
+2. `src/io` 的 RttWatcher 在后台守候 TCP 或虚拟车，默认每 150 ms 重试。连接后立即请求注册表，监控端不发控制心跳。断开时清除待发命令。OpenOCD 子进程仅在托管模式下由工作台启动和关闭。
+3. `src/core` 解帧、跟踪时间、维护监控状态。首次收帧、boot_id 改变、序号和 MCU 时间同时回退都会创建新 session_uid。重复序号丢弃。跳号产生 GAP_EVENT，按缺失数累计。主机时间使用 Unix 毫秒。
+4. SQLite 用 WAL 让写入和只读查询同时进行。默认库为 `build/workbench.sqlite3`，相对路径以 TOML 所在目录解析。boot_sessions 保存注册表，rtt_logs 保存日志，system_events 记录上电、缺帧、上下线、故障和看门狗，telemetry_snapshots 保存电机、裁判和健康数据。recordings 保存录制备注和边界，parameter_history 保存参数状态，sweeps 和 sweep_samples 保存扫频状态、结果和原始采样。旧库由新版 Qt 首次打开时增量建表，历史上没有写入的参数和扫频样本无法补回。
+5. `src/app` 的 Qt 主线程负责交互，不加载整定控件或算法。MCP 是另一个只读进程。Hatchling 将 src 映射为 rm_rtt_workbench，可编辑安装用构建钩子映射包名。不要将 src 放进 PYTHONPATH。
 
 ## 电控端三步接入
 
-将 mcu_sdk 下五个 .c 作为 C99 编译，加入 mcu_sdk/include，按需链接数学库。C++ 工程从 rm_rtt_link.h 调用。所有对象使用静态或足够长的生命周期，同一上下文交给一个控制循环串行操作。示例可按顺序放入同一源文件。示例范围只用于展示接口，接入前要按实际关节和控制器标定。
+将 mcu_sdk/src 下四个 .c 作为 C99 编译，加入 mcu_sdk/include，按需链接数学库。C++ 工程从 rm_rtt_link.h 调用。所有对象使用静态或足够长的生命周期，同一上下文交给一个控制循环串行操作。示例可按顺序放入同一源文件。示例范围只用于展示接口，接入前要按实际关节和控制器标定。
 
 ### 1. 从 main 的起点开始记日志
 
@@ -60,12 +81,6 @@ void telemetry_begin(uint16_t boot_id)
 static rm_rtt_motor_sample_t pitch;
 static rm_rtt_referee_sample_t referee;
 static float kp_pos = 25.0f;
-static float excitation_nm;
-
-static void on_excitation(void *user, float tau_nm)
-{
-    *(float *)user = tau_nm;
-}
 
 int telemetry_register(void)
 {
@@ -75,44 +90,27 @@ int telemetry_register(void)
     if (rm_rtt_register_referee(&link_ctx, &referee) < 0) return -1;
     if (rm_rtt_register_param_f32(&link_ctx, 1, "kp_pos", "1/s",
                                   &kp_pos, 15.0f, 38.0f) < 0) return -1;
-    return rm_rtt_bind_sweep_axis(&link_ctx, &pitch.theta_rad,
-                                  -0.9f, 0.9f, 2.0f, on_excitation, &excitation_nm);
+    return 0;
 }
 ```
 
-必须在首次 poll 前完成注册。任何一步失败都终止调参初始化。无裁判的车省略对应注册。无需扫频时可省略绑定并返回 0。最多 24 个电机、24 个参数，名称与单位各最多 31 个 UTF-8 字节，整份描述必须放入 2048 字节。单项 RAM 写入拒绝 NaN 和 Inf，越界钳位，回执携带实际值。将注册变量接入实际控制器，若控制器在初始化时复制参数，需在控制周期边界同步更新。
+首次 poll 前完成注册，任一步失败都终止初始化。最多 24 个电机、24 个参数，名称与单位各最多 31 个 UTF-8 字节，整份描述必须放入 2048 字节。参数指针只读，重连请求快照可获取当前值。
 
-### 3. 先完成上一拍采样，再处理下一拍的命令
+### 3. 采集与发布
 
 ```c
-int telemetry_tick(uint32_t now_ms, const rm_rtt_motor_sample_t *motor,
-                   const rm_rtt_referee_sample_t *ref,
-                   const rm_rtt_health_sample_t *health,
-                   float theta_imu_rad, float omega_imu_rad_s,
-                   float last_tau_cmd_nm, float *theta_ref_rad)
+void telemetry_tick(uint32_t now_ms, const rm_rtt_motor_sample_t *motor,
+                    const rm_rtt_referee_sample_t *ref,
+                    const rm_rtt_health_sample_t *health)
 {
-    static int previous_active;
-    static float previous_ref;
-    float tau_nm;
     pitch = *motor;
     referee = *ref;
-    if (previous_active) {
-        rm_rtt_sysid_sample_t s = {now_ms, previous_ref, theta_imu_rad,
-            omega_imu_rad_s, pitch.theta_rad, pitch.omega_rad_s, last_tau_cmd_nm};
-        rm_rtt_record_sysid(&link_ctx, &s);
-    }
     rm_rtt_poll(&link_ctx, now_ms);
-    previous_active = rm_rtt_step_sweep(&link_ctx, now_ms, pitch.theta_rad, &tau_nm);
-    previous_ref = rm_rtt_sweep_reference_rad(&link_ctx, now_ms);
-    if (previous_active) *theta_ref_rad = previous_ref;
     if (now_ms % 20u == 0) rm_rtt_publish_telemetry(&link_ctx, now_ms, health);
-    return previous_active;
 }
 ```
 
-以 1 ms 周期调用。时间从 MCU 单调时钟获得，不能用主机接收时间代替。返回真时控制器跟踪 theta_ref_rad，将钩子写入的 excitation_nm **只加一次** 到总力矩，随后执行本机限幅和保护。填入 tau_desired_nm 的是限幅前总期望，tau_actual_nm 是实际输出反馈。last_tau_cmd_nm 是上一拍限幅后送往电机的命令，不能用实际反馈代替。角度 rad、角速度 rad/s、力矩 N*m、温度 °C。控制器需要秒时只在积分入口做一次 dt_ms / 1000.0 转换。
-
-心跳间隔超过 200 ms、触及限位或角度非有限时，SDK 当拍清零**附加激励**并结束采集。它不会切断原控制器的重力补偿和全部电机输出。控制任务停摆时软件检查也会停止，保留独立硬件保护与急停。
+每毫秒调用，使用 MCU 单调时钟。将期望力矩和实际力矩分开记录，保持原有控制环与保护逻辑。
 
 ## 无线 DAPLink 和 J-Link
 
@@ -130,24 +128,7 @@ uv run rm-rtt-workbench qt --transport jlink
 
 ## 无线辨识、整定与导出
 
-先在仿真操作。实车必须确认固定底座、编码器方向、运动空间、力矩限幅、急停和本机联锁。仅使用已标定且支持轨迹的关节。扫频时令电机侧 MIT kp、kd 为零，由主控制器闭环执行纯力矩命令。扫频结束恢复常规模式。
-
-点击“扫频并自动整定”。开始前必须收到心跳。前 6 秒依次停留在 −0.4、0、+0.4 rad，各 2 秒。随后 9 秒在零参考叠加 1、3、7、13 Hz 激励。停止、缺样、非有限样本或结束计数不符都会拒绝辨识。
-
-- 原始七列为 t_ms、theta_ref、theta_imu、omega_imu、theta_enc、omega_enc、tau_cmd，单位依次为 ms、rad、rad、rad/s、rad、rad/s、N*m。桥接只平移时间原点，保持 15,000 行，分段传给 identify_from_logs 和 estimate_bode。无插值或事后平滑。上游辨识器内部对回归方程各项做同一滤波用于求解，残差使用原始方程，显示和整定评分不替换原始响应。
-- 仿真固定 2 ms 命令延迟和非零陀螺仪白噪声，默认标准差 0.003 rad/s。实车辨识也按 2 ms 输入，该值不代表无线网络往返实测时间。上游 tune 比较标称、惯量 80%、120% 和延迟 3 ms 四种工况。桌面默认 32 次评估。上游测试轨迹含 −0.7 rad，行程不满足时会拒绝整定。
-- 对比表为 SIL 仿真指标。未注册的控制器字段来自 SIL 示例基准。核对实际控制器的固定参数和单位后再选择“下发整定值到 RAM”或“导出 C99 .h”。后者使用 tuner.exporter.render_header，需要同版本 firmware_core/include/gimbal_params.h。示例只注册一项，完整下发必须注册以下全部名称，ID 可自定。
-
-| 参数 | 单位 |
-|---|---|
-| kp_pos、ki_pos、kd_pos | 1/s、1/s^2、1 |
-| kp_vel、mit_kd | N*m*s/rad |
-| ki_vel、mit_kp | N*m/rad |
-| omega_n、J、b | rad/s、kg*m^2、N*m*s/rad |
-| tau_c、g_cos、g_sin | N*m |
-| enable_td、enable_gravity_ff、enable_inertial_ff、enable_damping_ff、enable_friction_ff | 1，取 0 或 1 |
-
-首次加载 bindings 会在子模块忽略的 build/bindings 中增量构建，通过 library-Release.txt 读取 DLL 绝对路径并校验 C 数据布局。不要从外部同名仓库复制二进制。
+请按[整定工程接入与实测步骤](tuning/README.md)操作。
 
 ## 本地只读 MCP
 
@@ -165,6 +146,8 @@ uv run rm-rtt-workbench qt --transport jlink
 
 服务只绑定回环地址，使用 mode=ro 和 query_only。没有下行传输对象。先调用 list_boot_sessions 选 session_uid，再用 get_vehicle_manifest、query_rtt_logs、inspect_context_around_time、summarize_fault_timeline。省略会话时取最新记录。日志默认 INFO 以上 200 条，按车端毫秒筛选，默认上下文 ±500 ms。查询其他进程正在写的 WAL 库时，请保留同目录的共享内存和 WAL 文件。
 
+MCP 共 14 个只读工具。按备注检索、参数追溯、原始数据分页及故障分析示例见 [AI_DEPLOY.md](AI_DEPLOY.md#按备注分析一次测试)。查询最新快照不会自动订阅推送，工具不能直接控制实车。
+
 ## 构建与验收
 
 ```powershell
@@ -180,8 +163,11 @@ uv sync --extra dev
 uv pip check
 $env:QT_QPA_PLATFORM="offscreen"
 uv run pytest -q test
-git -C D:\Project\rm-gimbal-sil status --short
-git -C D:\Project\rm-rtt-workbench\submodules\rm-gimbal-sil status --short
+cmake -S tuning -B tuning/build
+cmake --build tuning/build
+ctest --test-dir tuning/build --output-on-failure
+uv run --directory tuning --extra dev pytest -q test
+git -C submodules/rm-gimbal-sil status --short
 ```
 
-pytest 真实运行 15 秒 Qt 扫频和独立的逐拍仿真，随后用 GCC 编译并执行导出头文件的验证程序。可在 build/pytest-tmp 下查看 metrics.json 和生成的头文件。下一轮 pytest 会重建此测试临时区。TCP 用本机双向套接字验收。实车另需检查探针、无线吞吐、车端上电日志、实际反馈和断流保护。
+整定工程的 pytest 运行 15 秒 Qt 扫频和独立的逐拍仿真，随后用 GCC 编译并执行导出头文件的验证程序。可在 tuning/build/pytest-tmp 下查看 metrics.json 和生成的头文件。下一轮 pytest 会重建此测试临时区。TCP 用本机双向套接字验收。实车另需检查探针、无线吞吐、车端上电日志、实际反馈和断流保护。

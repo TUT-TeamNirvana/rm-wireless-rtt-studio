@@ -9,7 +9,6 @@ endif()
 set(RM_RTT_SOURCES
     mcu_sdk/src/core/rm_rtt_core.c
     mcu_sdk/src/core/rm_rtt_frame.c
-    mcu_sdk/src/core/rm_rtt_param.c
     mcu_sdk/src/io/rm_rtt_bootbuf.c
     mcu_sdk/src/io/rm_rtt_segger_io.c
 )
@@ -19,8 +18,8 @@ if(UNIX)
     target_link_libraries(rm_rtt PUBLIC m)
 endif()
 include(CTest)
-if(BUILD_TESTING)
-    foreach(case frame_cobs param_safety boot_sequence)
+if(BUILD_TESTING AND CMAKE_SOURCE_DIR STREQUAL PROJECT_SOURCE_DIR)
+    foreach(case frame_cobs read_only boot_sequence)
         add_executable(test_${case} mcu_sdk/test/test_${case}.c)
         target_link_libraries(test_${case} PRIVATE rm_rtt)
         if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")

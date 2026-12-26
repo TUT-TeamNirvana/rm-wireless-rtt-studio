@@ -9,10 +9,10 @@ from .wave_plot import GAP_MS, WavePlot
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QColor, QCursor, QFont
 from PySide6.QtWidgets import (
-    QCheckBox, QComboBox, QDoubleSpinBox, QFormLayout, QGridLayout, QGroupBox,
-    QHBoxLayout, QHeaderView, QLabel, QLineEdit, QListWidget, QListWidgetItem,
-    QPlainTextEdit, QProgressBar, QPushButton, QScrollArea, QTableWidget,
-    QTableWidgetItem, QVBoxLayout, QWidget,
+    QCheckBox, QComboBox, QGridLayout, QGroupBox,
+    QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem,
+    QPlainTextEdit, QProgressBar, QPushButton, QScrollArea,
+    QVBoxLayout, QWidget,
 )
 
 from ..core.protocol import BOARD_ROLE_LABELS, LEVELS, Stream
@@ -82,62 +82,79 @@ def scroll(content):
     return area
 
 
+def _motor_line(parent, cells):
+    row = QHBoxLayout(parent)
+    row.setContentsMargins(10, 2, 10, 2)
+    row.setSpacing(6)
+    for cell, weight in zip(cells, (9, 16, 9, 11, 12, 14, 14, 9, 12), strict=True):
+        row.addWidget(cell, weight)
+
+
+def _motor_header():
+    header = QWidget()
+    header.setObjectName("motorHeader")
+    labels = [QLabel(text) for text in (
+        "分组", "电机  ·  勾选看波形", "状态", "角度 rad", "角速度 rad/s",
+        "期望力矩 N·m", "实际力矩 N·m", "温度 °C", "故障码")]
+    labels[5].setToolTip("限幅前的期望力矩")
+    for label in labels[3:]:
+        label.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+    _motor_line(header, labels)
+    header.setFixedHeight(26)
+    return header
+
+
 class MotorCardWidget(QGroupBox):
     def __init__(self, descriptor):
         super().__init__(descriptor["name"])
         self.setObjectName("motorCard")
+        self.setFixedHeight(27)
         self.descriptor = descriptor
-        form = QFormLayout(self)
-        form.setContentsMargins(10, 8, 10, 8)
-        form.setVerticalSpacing(3)
-        form.setHorizontalSpacing(10)
-        self.status = QLabel(f"{descriptor['model']}  ·  ID {descriptor['bus_id']}  ·  等待遥测")
-        self.status.setStyleSheet("color: rgba(235, 235, 245, 0.62); font-size: 11px;")
-        form.addRow(self.status)
-        self.readings = {}
-        mono = QFont("Cascadia Mono")
-        mono.setStyleHint(QFont.StyleHint.Monospace)
-        mono.setPointSize(9)
-        for key, (label, unit) in CHANNELS.items():
-            display = QLabel("—")
-            display.setFont(mono)
-            display.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-            self.readings[key] = display
-            form.addRow(f"{label} [{unit}]", display)
-        self.fault = QLabel("—")
-        self.fault.setFont(mono)
-        self.fault.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-        form.addRow("故障码", self.fault)
-        controls = QHBoxLayout()
-        controls.setContentsMargins(0, 2, 0, 0)
-        self.subscribe = QCheckBox("传输")
+        self.receiving = True
+        self.subscribe = QCheckBox(descriptor["name"])
         self.subscribe.setChecked(True)
-        self.trace = QCheckBox("显示波形")
-        controls.addWidget(self.subscribe)
-        controls.addWidget(self.trace)
-        controls.addStretch()
-        form.addRow(controls)
+        self.trace = QCheckBox(descriptor["name"])
+        self.trace.setToolTip(f"{descriptor['model']}  ·  ID {descriptor['bus_id']}  ·  仅切换波形显示")
+        self.status = QLabel("等待")
+        self.readings = {key: QLabel("—") for key in CHANNELS}
+        self.fault = QLabel("—")
+        for cell in (*self.readings.values(), self.fault):
+            cell.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        _motor_line(self, [QLabel(descriptor["group"]), self.trace, self.status,
+                           *self.readings.values(), self.fault])
+        self.trace.toggled.connect(self._highlight)
+        self._highlight(False)
+
+    def _highlight(self, selected):
+        color = "#153349" if selected else "#181e27"
+        self.setStyleSheet(f"QGroupBox#motorCard {{ background: {color}; border: none;"
+                           " margin: 0; padding: 0; border-radius: 5px; }"
+                           "QGroupBox#motorCard::title { color: transparent; padding: 0; }")
 
     def set_subscribed(self, enabled):
-        self.setStyleSheet(
-            "" if enabled else
-            "QGroupBox#motorCard { background: #18181a; color: rgba(235, 235, 245, 0.35); border-color: rgba(84, 84, 88, 0.25); }")
+        if self.receiving == enabled:
+            return
+        self.receiving = enabled
         if not enabled:
-            self.status.setText(f"{self.descriptor['model']}  ·  ID {self.descriptor['bus_id']}  ·  已暂停传输")
-            self.status.setStyleSheet("color: rgba(235, 235, 245, 0.38); font-size: 12px;")
+            self.status.setText("已停传")
+            self.status.setStyleSheet("color: #acb6c4")
+            for cell in (*self.readings.values(), self.fault):
+                cell.setText("—")
+        else:
+            self.status.setText("等待")
 
     def update_sample(self, sample):
-        if not self.subscribe.isChecked():
+        if not self.receiving:
             return
-        online = sample["online"]
-        state = "在线" if online else "离线"
-        color = "#30d158" if online else "#ff453a"
-        self.status.setText(f"{self.descriptor['model']}  ·  ID {self.descriptor['bus_id']}  ·  ● {state}")
-        self.status.setStyleSheet(f"color: {color}; font-size: 12px; font-weight: 500;")
-        self.fault.setText(f"0x{sample['fault_code']:08X}")
-        self.fault.setStyleSheet("color: #ff453a; font-weight: 600;" if sample["fault_code"] else "color: rgba(235, 235, 245, 0.65);")
+        fault = sample["fault_code"]
+        state = "离线" if not sample["online"] else ("故障" if fault else "在线")
+        if self.status.text() != state:
+            self.status.setText(state)
+            self.status.setStyleSheet("color: #52dfaf" if state == "在线" else "color: #ff807d")
+        self.fault.setText(f"0x{fault:08X}" if fault else "—")
         for key, display in self.readings.items():
-            display.setText(number(sample[key]))
+            display.setText(number(sample[key], 1 if key == "temp_c" else 4)
+                            if sample["online"] else "—")
 
 
 class ShooterPanelWidget(QGroupBox):
@@ -294,28 +311,39 @@ class MonitorWidget(QWidget):
         top.addWidget(self.vehicle)
         top.addWidget(self.role_badge)
         top.addStretch(1)
-        top.addWidget(self.connection)
+        self.settings = QPushButton("传输设置")
+        self.settings.setCheckable(True)
+        self.settings.toggled.connect(lambda on: self.settings.setText("收起设置" if on else "传输设置"))
+        self.settings.hide()
+        top.addWidget(self.settings)
         layout.addLayout(top)
         self.health = QLabel("Boot ID —  |  运行时间 — ms  |  帧率 — /s  |  丢包 —")
         self.health.setObjectName("secondaryText")
-        layout.addWidget(self.health)
+        top.insertWidget(3, self.health)
+        self.alert = QLabel()
+        self.alert.setStyleSheet("color: #ff907b; font-weight: 600;")
+        top.insertWidget(2, self.alert)
 
-        self.sub_panel = QGroupBox("按需传输订阅（取消勾选后 MCU 立即停发，节省无线带宽）")
-        sub_layout = QHBoxLayout(self.sub_panel)
+        self.sub_panel = QGroupBox("传输设置  ·  取消勾选会停止接收对应数据")
+        self.settings.toggled.connect(self.sub_panel.setVisible)
+        options = QVBoxLayout(self.sub_panel)
+        sub_layout = QGridLayout()
+        options.addLayout(sub_layout)
+        self.motor_options = QGridLayout()
+        options.addLayout(self.motor_options)
         self.stream_checks = {}
         for bit, label in STREAM_LABELS:
             box = QCheckBox(label)
             box.setChecked(True)
             box.toggled.connect(self._emit_subscription)
-            sub_layout.addWidget(box)
+            sub_layout.addWidget(box, 0, len(self.stream_checks))
             self.stream_checks[bit] = box
-        self.sub_all_btn = QPushButton("全开")
-        self.sub_mute_btn = QPushButton("仅基础(省流)")
+        self.sub_all_btn = QPushButton("全部开启")
+        self.sub_mute_btn = QPushButton("省流模式")
         self.sub_all_btn.clicked.connect(lambda: self._apply_preset(True))
         self.sub_mute_btn.clicked.connect(lambda: self._apply_preset(False))
-        sub_layout.addStretch()
-        sub_layout.addWidget(self.sub_all_btn)
-        sub_layout.addWidget(self.sub_mute_btn)
+        sub_layout.addWidget(self.sub_all_btn, 0, len(STREAM_LABELS))
+        sub_layout.addWidget(self.sub_mute_btn, 0, len(STREAM_LABELS) + 1)
         self.sub_panel.hide()
         layout.addWidget(self.sub_panel)
 
@@ -323,15 +351,26 @@ class MonitorWidget(QWidget):
         content_layout = QVBoxLayout(content)
         content_layout.setContentsMargins(0, 0, 0, 0)
         content_layout.setSpacing(6)
-        self.referee_panel = QGroupBox("裁判系统")
-        referee_layout = QVBoxLayout(self.referee_panel)
-        referee_layout.setContentsMargins(10, 6, 10, 6)
+        overview = QHBoxLayout()
+        self.summary = QLabel()
+        self.summary.setStyleSheet("color: #90d9ff; font-weight: 600;")
+        self.review = QPushButton("最近故障")
+        self.review.hide()
+        overview.addWidget(self.summary)
+        overview.addStretch()
+        overview.addWidget(self.review)
+        layout.addLayout(overview)
+        self.referee_panel = QWidget()
+        referee_layout = QHBoxLayout(self.referee_panel)
+        referee_layout.setContentsMargins(0, 0, 0, 0)
+        referee_layout.addWidget(QLabel("裁判系统"))
         self.referee = QLabel("等待车辆注册表")
-        self.referee.setWordWrap(True)
-        referee_layout.addWidget(self.referee)
-        content_layout.addWidget(self.referee_panel)
+        referee_layout.addWidget(self.referee, 1)
+        overview.insertWidget(2, self.referee_panel)
+        headings = _motor_header()
+        layout.addWidget(headings)
         self.matrix = QVBoxLayout()
-        self.matrix.setSpacing(6)
+        self.matrix.setSpacing(2)
         content_layout.addLayout(self.matrix)
         content_layout.addStretch()
         # 独立页签容器：发射机构与超级电容各占一页，避免挤在首页滚动
@@ -341,8 +380,8 @@ class MonitorWidget(QWidget):
         shooter_tab_layout.setSpacing(10)
         self.shooter_panel = ShooterPanelWidget()
         shooter_tab_layout.addWidget(self.shooter_panel)
-        self.shooter_matrix = QHBoxLayout()
-        self.shooter_matrix.setSpacing(10)
+        self.shooter_matrix = QVBoxLayout()
+        self.shooter_matrix.setSpacing(2)
         shooter_tab_layout.addLayout(self.shooter_matrix)
         self.shooter_plot = WavePlot()
         self.shooter_plot.setMinimumHeight(220)
@@ -373,7 +412,9 @@ class MonitorWidget(QWidget):
         self._syncing_sub = False
         self._cap_mask = 0
         self.history = defaultdict(lambda: deque(maxlen=4096))
-        layout.addWidget(scroll(content), 3)
+        self.motor_area = scroll(content)
+        self.motor_area.setMinimumHeight(64)
+        layout.addWidget(self.motor_area, 6)
 
         selection = QHBoxLayout()
         selection.addWidget(QLabel("波形通道"))
@@ -387,7 +428,7 @@ class MonitorWidget(QWidget):
         self.time_window.setCurrentIndex(2)
         selection.addWidget(self.time_window)
         self.legend = QLabel('<span style="color:#ffb857">┄ 目标</span>　'
-                             '<span style="color:#57d6ff">━ 实际</span>　误差 = 目标 − 实际')
+                             '<span style="color:#57d6ff">━ 实际</span>')
         self.legend.hide()
         selection.addWidget(self.legend)
         self.split = QCheckBox("分图")
@@ -395,20 +436,25 @@ class MonitorWidget(QWidget):
         self.pause = QPushButton("暂停")
         self.pause.setCheckable(True)
         selection.addWidget(self.pause)
-        reset = QPushButton("恢复实时")
-        reset.clicked.connect(self.resume)
-        selection.addWidget(reset)
+        self.focus_plot = QPushButton("放大波形")
+        self.focus_plot.setCheckable(True)
+        self.focus_plot.toggled.connect(headings.setHidden)
+        self.focus_plot.toggled.connect(self.motor_area.setHidden)
+        self.focus_plot.toggled.connect(lambda on: self.focus_plot.setText("显示电机" if on else "放大波形"))
+        selection.addWidget(self.focus_plot)
         selection.addStretch()
         self.sampling = QLabel()
+        self.sampling.setObjectName("secondaryText")
         selection.addWidget(self.sampling)
         layout.addLayout(selection)
         self.readout = QLabel()
+        self.readout.setObjectName("secondaryText")
         self.readout.setWordWrap(True)
         layout.addWidget(self.readout)
         canvas = QWidget()
         self.stack = QVBoxLayout(canvas)
         self.stack.setContentsMargins(0, 0, 0, 0)
-        layout.addWidget(scroll(canvas), 7)
+        layout.addWidget(scroll(canvas), 6)
         self.panels = []
         self.plot = self._add_panel()
         self.marker = self.plot.marker
@@ -449,10 +495,10 @@ class MonitorWidget(QWidget):
         self.layout_key = None
         self.dirty = True
         self._inspect(float("nan"))
-        self.readout.setText("勾选电机显示波形  ·  滚轮缩放，拖动平移，双击恢复实时")
+        self.readout.setText("勾选电机名称可叠加对比  ·  双击波形恢复实时")
 
     def _pause_changed(self, paused):
-        self.pause.setText("继续" if paused else "暂停")
+        self.pause.setText("恢复实时" if paused else "暂停")
         self.frozen = {k: tuple(rows) for k, rows in self.history.items()} if paused else None
         if not paused:
             self.dirty = True
@@ -472,7 +518,6 @@ class MonitorWidget(QWidget):
                     box.setChecked(bit in (Stream.SHOOTER, Stream.SUPCAP, Stream.REFEREE))
         for card in self.cards.values():
             card.subscribe.setChecked(enable_all)
-            card.set_subscribed(enable_all)
         self._syncing_sub = False
         self._emit_subscription()
 
@@ -486,7 +531,7 @@ class MonitorWidget(QWidget):
         motor_mask = 0
         for motor_id, card in self.cards.items():
             checked = card.subscribe.isChecked()
-            card.set_subscribed(checked)
+            card.set_subscribed(checked and bool(stream_mask & Stream.MOTORS))
             if checked:
                 motor_mask |= (1 << motor_id)
         self.subscription_changed.emit(stream_mask, motor_mask)
@@ -496,6 +541,10 @@ class MonitorWidget(QWidget):
             self.matrix.takeAt(0).widget().deleteLater()
         while self.shooter_matrix.count():
             self.shooter_matrix.takeAt(0).widget().deleteLater()
+        while self.motor_options.count():
+            self.motor_options.takeAt(0).widget().deleteLater()
+        self.settings.setChecked(False)
+        self.focus_plot.setChecked(False)
         self.cards.clear()
         self._shooter_plot_configured = False
         self._supcap_plot_configured = False
@@ -506,6 +555,7 @@ class MonitorWidget(QWidget):
             if idx >= 0:
                 self.channel.removeItem(idx)
         self._clear_plot()
+        self.alert.clear()
         self.vehicle.setText(manifest["vehicle"])
         role = manifest.get("board_role", "UNKNOWN")
         self.role_badge.setText(BOARD_ROLE_LABELS.get(role, role) if manifest["motors"] or manifest.get("cap_stream_mask") else "未连接")
@@ -514,7 +564,7 @@ class MonitorWidget(QWidget):
         sub_motors = int(manifest.get("sub_motor_mask", (1 << len(manifest["motors"])) - 1))
         self._cap_mask = caps
         self._syncing_sub = True
-        self.sub_panel.setVisible(bool(caps))
+        self.settings.setVisible(bool(caps))
         for bit, box in self.stream_checks.items():
             supported = bool(caps & bit)
             box.setVisible(supported)
@@ -534,34 +584,36 @@ class MonitorWidget(QWidget):
         for descriptor in manifest["motors"]:
             groups[descriptor["group"]].append(descriptor)
         split_shooter = (role == "GIMBAL") and bool(caps & Stream.SHOOTER)
+        preferred = next((m for m in manifest["motors"] if m["name"] == "Pitch"
+                          and sub_motors & (1 << m["id"])), None)
         for group, motors in groups.items():
-            if split_shooter and group in ("Shooter", "发射机构", "摩擦轮"):
-                for motor in motors:
-                    card = MotorCardWidget(motor)
-                    subscribed = bool(sub_motors & (1 << motor["id"]))
-                    card.subscribe.setChecked(subscribed)
-                    card.set_subscribed(subscribed)
-                    card.subscribe.toggled.connect(self._emit_subscription)
-                    card.trace.setChecked(False)
-                    card.trace.toggled.connect(self._invalidate)
-                    self.shooter_matrix.addWidget(card)
-                    self.cards[motor["id"]] = card
-                continue
-            row = QGroupBox(group)
-            grid = QGridLayout(row)
-            grid.setContentsMargins(8, 6, 8, 6)
-            grid.setSpacing(8)
-            for index, motor in enumerate(motors):
+            separate = split_shooter and group in ("Shooter", "发射机构", "摩擦轮")
+            if separate:
+                self.shooter_matrix.addWidget(_motor_header())
+                grid = self.shooter_matrix
+            else:
+                row = QWidget()
+                grid = QVBoxLayout(row)
+                grid.setContentsMargins(0, 0, 0, 0)
+                grid.setSpacing(2)
+                self.matrix.addWidget(row)
+            for motor in motors:
                 card = MotorCardWidget(motor)
                 subscribed = bool(sub_motors & (1 << motor["id"]))
                 card.subscribe.setChecked(subscribed)
-                card.set_subscribed(subscribed)
+                card.set_subscribed(subscribed and (not caps or bool(sub_streams & Stream.MOTORS)))
                 card.subscribe.toggled.connect(self._emit_subscription)
-                card.trace.setChecked(manifest["vehicle"].startswith("Sentry "))
+                self.motor_options.addWidget(card.subscribe, *divmod(len(self.cards), 6))
+                if preferred is None and subscribed and not separate:
+                    preferred = motor
+                card.trace.setChecked(subscribed and not separate and
+                                      (motor is preferred or manifest["vehicle"].startswith("Sentry ")))
                 card.trace.toggled.connect(self._invalidate)
-                grid.addWidget(card, index // 4, index % 4)
+                grid.addWidget(card)
                 self.cards[motor["id"]] = card
-            self.matrix.addWidget(row)
+        count = sum(len(group) for name, group in groups.items()
+                    if not split_shooter or name not in ("Shooter", "发射机构", "摩擦轮"))
+        self.motor_area.setMaximumHeight(max(64, count * 29))
         self._syncing_sub = False
 
     def update_shooter(self, time_ms, sample):
@@ -589,7 +641,7 @@ class MonitorWidget(QWidget):
             ("supcap_energy", "supcap_energy", sample["cap_energy_pct"]),
         ):
             rows = self.history[key]
-            rows.append((time_ms, {field: value, "online": True}))
+            rows.append((time_ms, {field: value, "online": sample["online"]}))
             while time_ms - rows[0][0] > 30000:
                 rows.popleft()
 
@@ -791,6 +843,9 @@ class TimelineWidget(QWidget):
         self.autoscroll = QCheckBox("自动滚到底部")
         self.autoscroll.setChecked(True)
         filters.addWidget(self.autoscroll)
+        self.review = QPushButton("回看前后 5 秒")
+        self.review.setEnabled(False)
+        filters.addWidget(self.review)
         layout.addLayout(filters)
         self.log_list = QListWidget()
         self.table = _LogListCompat(self.log_list)
@@ -813,6 +868,7 @@ class TimelineWidget(QWidget):
         self.search.textChanged.connect(self.filter_changed)
 
     def _select(self, row):
+        self.review.setEnabled(0 <= row < len(self._rows))
         if 0 <= row < len(self._rows):
             self.selected.emit(int(self._rows[row][1]))
 
@@ -837,6 +893,7 @@ class TimelineWidget(QWidget):
         elif self.autoscroll.isChecked() and self._rows:
             self.log_list.scrollToBottom()
         self.log_list.blockSignals(False)
+        self.review.setEnabled(restore_idx >= 0)
 
     def show_context(self, context, registry):
         lines = [f"MCU {context['mcu_ms']} ms ± {context['window_ms']} ms"]
@@ -865,113 +922,3 @@ class TimelineWidget(QWidget):
             elif kind == "HEALTH":
                 lines.append(f"{t} ms  CPU {number(data['cpu_pct'], 1)}%  CAN 错误 {data['can_error_count']}")
         self.details.setPlainText("\n".join(lines))
-
-
-class TuningWidget(QWidget):
-    set_requested = Signal(int, float)
-    reset_requested = Signal()
-    sweep_requested = Signal(float)
-    stop_requested = Signal()
-    apply_requested = Signal()
-    export_requested = Signal()
-
-    def __init__(self):
-        super().__init__()
-        layout = QVBoxLayout(self)
-        form_widget = QWidget()
-        self.form = QGridLayout(form_widget)
-        layout.addWidget(scroll(form_widget), 2)
-        self.editors, self.actual, self.send_buttons = {}, {}, []
-        bar = QHBoxLayout()
-        self.reset = QPushButton("恢复上电基线")
-        self.reset.clicked.connect(self.reset_requested)
-        bar.addWidget(self.reset)
-        bar.addWidget(QLabel("动态激励上限 [N*m]"))
-        self.amplitude = QDoubleSpinBox()
-        self.amplitude.setDecimals(3)
-        bar.addWidget(self.amplitude)
-        self.start = QPushButton("扫频并自动整定")
-        self.start.clicked.connect(lambda: self.sweep_requested.emit(self.amplitude.value()))
-        bar.addWidget(self.start)
-        self.stop = QPushButton("停止扫频")
-        self.stop.clicked.connect(self.stop_requested)
-        bar.addWidget(self.stop)
-        self.apply = QPushButton("下发整定值到 RAM")
-        self.apply.clicked.connect(self.apply_requested)
-        bar.addWidget(self.apply)
-        self.export = QPushButton("导出 C99 .h")
-        self.export.clicked.connect(self.export_requested)
-        bar.addWidget(self.export)
-        layout.addLayout(bar)
-        self.status = QLabel("等待车辆注册表")
-        self.status.setWordWrap(True)
-        layout.addWidget(self.status)
-        self.metrics = QTableWidget(0, 3)
-        self.metrics.setHorizontalHeaderLabels(("指标", "当前参数", "整定参数"))
-        self.metrics.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
-        self.metrics.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
-        layout.addWidget(self.metrics, 1)
-        self.enable(False, False, False, False)
-
-    def rebuild(self, manifest, values):
-        while self.form.count():
-            self.form.takeAt(0).widget().deleteLater()
-        self.editors.clear()
-        self.actual.clear()
-        self.send_buttons.clear()
-        for i, name in enumerate(("RAM 参数", "范围 / 单位", "车端生效值", "待下发值", "")):
-            self.form.addWidget(QLabel(name), 0, i)
-        for row, param in enumerate(manifest["params"], 1):
-            key = param["id"]
-            value = values[key]
-            editor = QDoubleSpinBox()
-            editor.setDecimals(7)
-            editor.setRange(param["min"], param["max"])
-            editor.setValue(value)
-            effective = QLabel(number(value, 6))
-            send = QPushButton("下发")
-            send.clicked.connect(lambda checked=False, k=key, e=editor: self.set_requested.emit(k, e.value()))
-            self.editors[key], self.actual[key] = editor, effective
-            self.send_buttons.append(send)
-            limits = f"[{param['min']:.6g}, {param['max']:.6g}] {param['unit']}"
-            for col, widget in enumerate((QLabel(param["name"]), QLabel(limits), effective, editor, send)):
-                self.form.addWidget(widget, row, col)
-        if manifest["sweep"]:
-            limit = manifest["sweep"]["torque_limit_nm"]
-            self.amplitude.setRange(min(limit, 0.001), limit)
-            self.amplitude.setValue(min(0.65, limit))
-        self.status.setText("已读取车辆 RAM 参数")
-
-    def update_values(self, values, update_editor=False):
-        for key, value in values.items():
-            if key in self.actual:
-                self.actual[key].setText(number(value, 6))
-                if update_editor and isfinite(value):
-                    self.editors[key].setValue(value)
-
-    def enable(self, ready, sweep_allowed, active, result, busy=False):
-        for button in self.send_buttons:
-            button.setEnabled(ready and not active and not busy)
-        self.reset.setEnabled(ready and bool(self.editors) and not active and not busy)
-        self.start.setEnabled(ready and sweep_allowed and not active and not busy)
-        self.amplitude.setEnabled(self.start.isEnabled())
-        self.stop.setEnabled(ready and active)
-        self.apply.setEnabled(ready and result and not active and not busy)
-        self.export.setEnabled(result)
-
-    def show_result(self, result):
-        before, after = result.tuning.baseline_metrics, result.tuning.tuned_metrics
-        fields = {
-            "上升时间 [ms]": "rise_time_ms",
-            "稳定时间 [ms]": "settling_time_ms",
-            "超调 [%]": "overshoot_pct",
-            "稳态误差 [rad]": "steady_state_error_rad",
-            "5 Hz 相位滞后 [deg]": "sine_phase_lag_deg",
-            "5 Hz RMS 误差 [rad]": "sine_rms_error_rad",
-            "实际峰值力矩 [N*m]": "peak_actual_nm",
-            "期望峰值力矩 [N*m]": "peak_desired_raw_nm",
-        }
-        self.metrics.setRowCount(len(fields))
-        for row, (label, key) in enumerate(fields.items()):
-            for col, text in enumerate((label, number(getattr(before, key)), number(getattr(after, key)))):
-                self.metrics.setItem(row, col, QTableWidgetItem(text))

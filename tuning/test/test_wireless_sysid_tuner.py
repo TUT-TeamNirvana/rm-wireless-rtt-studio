@@ -9,15 +9,15 @@ import numpy as np
 import pytest
 
 from rm_rtt_workbench.core.protocol import Frame, Msg, SAMPLE, Status, StreamDecoder, decode_payload, encode_frame
-from rm_rtt_workbench.core.sysid_bridge import SweepCapture, identify_and_tune, ram_updates
-from rm_rtt_workbench.io.transport_sim import VirtualRobotTransport
+from rm_tuning.sysid_bridge import SweepCapture, identify_and_tune, ram_updates
+from rm_tuning.transport_sim import VirtualRobotTransport
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 
 
 class Loopback:
-    def __init__(self):
-        self.robot = VirtualRobotTransport(clock=lambda: 0)
+    def __init__(self, profile="infantry"):
+        self.robot = VirtualRobotTransport(profile=profile, clock=lambda: 0)
         self.robot.connect()
         self.decoder = StreamDecoder()
         self.seq = 0
@@ -151,3 +151,22 @@ def test_capture_does_not_interpolate_gaps():
                                     (2, 0., 0., 0., 0., 0., 0.)]})
     with pytest.raises(ValueError, match="完整"):
         capture.csv()
+
+
+def test_chassis_without_axis_rejects_sweep():
+    link = Loopback("chassis")
+    link.command(Msg.GET_MANIFEST)
+    link.command(Msg.HEARTBEAT)
+    link.command(Msg.SWEEP_START, pack("<f", 0.5))
+    assert link.drain()[-1][1]["status"] == Status.UNAVAILABLE
+    assert link.robot.sweep_at is None and link.robot.excitation_nm == 0
+
+
+@pytest.mark.parametrize("bad", [float("nan"), float("inf"), -float("inf")])
+def test_capture_rejects_invalid_chunk_atomically(bad):
+    capture = SweepCapture()
+    row = (1, 0., 0., 0., 0., 0., 0.)
+    capture.ingest({"samples": [row]})
+    with pytest.raises(ValueError, match="无效"):
+        capture.ingest({"samples": [(2, *row[1:]), (3, *row[1:-1], bad)]})
+    assert capture.samples == [row] and not capture.complete

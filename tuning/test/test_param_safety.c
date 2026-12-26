@@ -1,8 +1,8 @@
-#include "rm_rtt_link.h"
+#include "rm_tuning.h"
 #include <assert.h>
 #include <math.h>
 
-static rm_rtt_t node;
+static rm_tuning_t node;
 static uint8_t in[512], out[32768];
 static rm_rtt_memory_io_t io = {in, out, 0, 0, sizeof(out)};
 static rm_rtt_decoder_t decoder;
@@ -25,9 +25,11 @@ static void send(uint8_t type, uint32_t time, float value)
     }
     io.rx_used = rm_rtt_frame_encode(&f, in, sizeof(in));
     assert(io.rx_used > 0);
-    rm_rtt_poll(&node, time);
+    rm_tuning_poll(&node, time);
     for (i = 0; i < io.tx_used; ++i)
         if (rm_rtt_decoder_feed(&decoder, out[i], &received)) {
+            if (received.msg_type == MSG_MANIFEST)
+                assert((received.payload[1 + received.payload[0]] & 0x0a) == 0x0a);
             if (received.msg_type == MSG_ACK) ack = received;
             if (received.msg_type == MSG_LOG && received.payload[0] == RM_RTT_WARN)
                 ++watchdogs;
@@ -59,8 +61,8 @@ static void check_stop_during_manifest_retry(float *applied)
     second = rm_rtt_frame_encode(&f, in + first, sizeof(in) - first);
     assert(first && second);
     io.rx_used = first + second;
-    rm_rtt_poll(&node, 19002);
-    assert(!node.sweep_active && *applied == 0 && node.announced);
+    rm_tuning_poll(&node, 19002);
+    assert(!node.sweep_active && *applied == 0 && node.link.announced);
     io.tx_used = 0;
 }
 
@@ -109,9 +111,9 @@ static void check_complete_capture(float *applied)
 int main(void)
 {
     float gain = 2, angle = 0, applied = 0, tau = 0;
-    rm_rtt_early_init(&node, 9, rm_rtt_memory_io(&io));
-    assert(rm_rtt_register_param_f32(&node, 17, "gain", "1", &gain, 1, 3) == 0);
-    assert(rm_rtt_register_param_f32(&node, 18, "bad", "1", &gain, NAN, 3) < 0);
+    rm_tuning_early_init(&node, 9, rm_rtt_memory_io(&io));
+    assert(rm_tuning_register_param_f32(&node, 17, "gain", "1", &gain, 1, 3) == 0);
+    assert(rm_tuning_register_param_f32(&node, 18, "bad", "1", &gain, NAN, 3) < 0);
     assert(rm_rtt_bind_sweep_axis(&node, &angle, -1, 1, 2, torque, &applied) == 0);
     send(MSG_CMD_GET_MANIFEST, 0, 0);
     send(MSG_CMD_SET_PARAM, 1, NAN);
@@ -150,7 +152,7 @@ int main(void)
     assert(!rm_rtt_step_sweep(&node, 12212, NAN, &tau) && tau == 0 && applied == 0);
     send(MSG_CMD_SWEEP_START, 12213, 1);
     angle = 1;
-    rm_rtt_poll(&node, 12214);
+    rm_tuning_poll(&node, 12214);
     assert(!node.sweep_active && applied == 0);
     angle = 0;
     check_stop_during_manifest_retry(&applied);

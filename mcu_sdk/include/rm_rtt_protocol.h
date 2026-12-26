@@ -13,17 +13,12 @@
 #define RM_RTT_MAX_MOTORS 24u
 #define RM_RTT_MAX_PARAMS 24u
 #define RM_RTT_BOOT_CAPACITY 16384u
-#define RM_RTT_HEARTBEAT_TIMEOUT_MS 200u
-#define RM_RTT_SWEEP_STATIC_MS 6000u
-#define RM_RTT_SWEEP_DURATION_MS 15000u
-#define RM_RTT_SYSID_BATCH 12u
 
 typedef enum {
     MSG_MANIFEST = 1, MSG_LOG, MSG_MOTOR_BATCH, MSG_REFEREE, MSG_HEALTH,
-    MSG_PARAM_SNAPSHOT, MSG_SYSID_CHUNK, MSG_ACK,
+    MSG_PARAM_SNAPSHOT, MSG_ACK = 8,
     MSG_SHOOTER = 9, MSG_SUPCAP = 10,
-    MSG_CMD_GET_MANIFEST = 0x81, MSG_CMD_SET_PARAM, MSG_CMD_RESET_PARAMS,
-    MSG_CMD_SWEEP_START, MSG_CMD_SWEEP_STOP, MSG_CMD_HEARTBEAT,
+    MSG_CMD_GET_MANIFEST = 0x81,
     MSG_CMD_SET_SUBSCRIPTION = 0x87
 } rm_rtt_msg_t;
 
@@ -107,11 +102,6 @@ typedef struct {
 } rm_rtt_supcap_sample_t;
 
 typedef struct {
-    uint32_t t_ms;
-    float theta_ref, theta_imu, omega_imu, theta_enc, omega_enc, tau_cmd;
-} rm_rtt_sysid_sample_t;
-
-typedef struct {
     char name[RM_RTT_TEXT_MAX + 1u], group[RM_RTT_TEXT_MAX + 1u];
     uint16_t bus_id;
     uint8_t model;
@@ -122,7 +112,7 @@ typedef struct {
     char name[RM_RTT_TEXT_MAX + 1u], unit[RM_RTT_TEXT_MAX + 1u];
     uint16_t id;
     float min_v, max_v, baseline_value;
-    float *value;
+    const float *value;
 } rm_rtt_param_desc_t;
 
 uint16_t rm_rtt_crc16(const uint8_t *bytes, size_t n);

@@ -66,3 +66,30 @@ def test_gap_and_invalid_samples(monitor):
     assert "断流" in monitor.sampling.text()
     monitor._inspect(1500)
     assert "—" in monitor.readout.text()
+
+
+def test_single_point_and_continuous_recovery(monitor):
+    feed(monitor, 100, 1)
+    monitor.draw()
+    curve = monitor.curves[0]
+    assert curve.opts["symbol"] == "o"
+    feed(monitor, 120, 2)
+    monitor.draw()
+    assert curve.opts["symbol"] is None
+    assert list(curve.opts["connect"]) == [True, False]
+
+
+def test_mixed_angle_frames_leave_gaps(monitor):
+    feed(monitor, 100, 0)
+    for t, source in [(120, 1), (140, 2)]:
+        monitor.update_motors(t, [dict(id=0, theta_rad=0, omega_rad_s=0,
+            tau_actual_nm=0, tau_desired_nm=0, temp_c=20, online=True, fault_code=0,
+            angle_source=source, feedback_rad=0.1, target_rad=0.2)])
+    feed(monitor, 160, 0)
+    monitor.draw()
+    curve = monitor.curves[0]
+    assert not any(curve.opts["connect"])
+    assert curve.opts["symbol"] == "o"
+    panel = next(p for p in monitor.panels if 0 in p.curves)
+    assert panel.target.opts["symbol"] == "o"
+    assert panel.sources.tolist() == [0, 1, 2, 0]

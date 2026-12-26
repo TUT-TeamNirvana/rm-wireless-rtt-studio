@@ -5,7 +5,6 @@ import pytest
 
 from rm_rtt_workbench.app.qt_main import WorkbenchWindow
 from rm_rtt_workbench.core.config import load_config
-from rm_rtt_workbench.core.sysid_bridge import GAIN_UNITS
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -49,52 +48,78 @@ def test_cards_raw_plot_boot_filters_and_reconnect(window, qtbot):
     qtbot.waitUntil(lambda: window.ready and len(monitor.cards) == 2, timeout=10000)
     assert window.session_uid != session and monitor.matrix.count() == 1
     assert monitor.referee.text() == "本车未注册裁判系统"
-    assert not monitor.curves and not monitor.marker.isVisible()
+    qtbot.waitUntil(lambda: list(monitor.curves) == [0] and bool(monitor.history.get(0)))
+    assert set(monitor.history) <= {0, 1} and not monitor.marker.isVisible()
+    assert monitor.cards[0].title() == "Joint 1"
     assert len(window.reader.list_boot_sessions()) == 2
 
 
-def test_ram_edit_reset_and_stop(window, qtbot):
-    tuning = window.tuning
-    window.tabs.setCurrentWidget(tuning)
-    assert len(tuning.editors) == len(GAIN_UNITS)
-    editor = tuning.editors[1]
-    initial = editor.value()
-    editor.setValue(initial + 1)
-    tuning.send_buttons[0].click()
-    qtbot.waitUntil(lambda: not window.pending and window.registry.params[1] == initial + 1)
-    assert float(tuning.actual[1].text()) == initial + 1
-    tuning.reset.click()
-    qtbot.waitUntil(lambda: not window.pending and editor.value() == initial)
-    tuning.start.click()
-    qtbot.waitUntil(lambda: window.capture is not None and len(window.capture.samples) >= 12)
-    assert not tuning.reset.isEnabled() and tuning.stop.isEnabled()
-    tuning.stop.click()
-    qtbot.waitUntil(lambda: window.capture is None and not window.pending)
-    assert window.result is None and not tuning.apply.isEnabled()
+def test_compact_monitor_local_controls_and_settings(window, qtbot):
+    window.resize(1024, 720)
+    m = window.monitor
+    qtbot.waitUntil(lambda: list(m.curves) == [5] and m.motor_area.verticalScrollBar().maximum() == 0)
+    assert m.motor_area.horizontalScrollBar().maximum() == 0
+    assert m.sub_panel.isHidden() and m.connection.isVisible()
+    sent = []
+    m.subscription_changed.connect(lambda streams, motors: sent.append((streams, motors)))
+    m.cards[4].trace.click()
+    qtbot.waitUntil(lambda: set(m.curves) == {4, 5})
+    height = m.plot.height()
+    m.focus_plot.click()
+    qtbot.waitUntil(lambda: m.plot.height() > height)
+    assert m.motor_area.isHidden()
+    m.pause.click()
+    assert m.frozen is not None and m.pause.text() == "恢复实时"
+    m.pause.click()
+    m.focus_plot.click()
+    assert m.frozen is None and m.motor_area.isVisible()
+    m.settings.click()
+    assert m.sub_panel.isVisible() and m.cards[4].subscribe.isVisible()
+    m.settings.click()
+    assert not sent and m.sub_panel.isHidden()
+    m.settings.click()
+    m.cards[4].subscribe.click()
+    assert len(sent) == 1 and not sent[0][1] & (1 << 4)
+    assert m.cards[4].status.text() == "已停传"
+    m.focus_plot.click()
+    m.pause.click()
+    window.profile.setCurrentIndex(1)
+    qtbot.waitUntil(lambda: window.ready and len(m.cards) == 2)
+    assert m.motor_area.isVisible() and m.sub_panel.isHidden()
+    assert not m.pause.isChecked() and m.frozen is None
+    assert m.motor_options.count() == 2
 
 
-def test_one_click_real_time_sweep_and_all_acks(window, qtbot, tmp_path, monkeypatch):
-    from PySide6.QtWidgets import QFileDialog
-
-    tuning = window.tuning
-    window.tabs.setCurrentWidget(tuning)
-    tuning.start.click()
-    capture = window.capture
-    qtbot.waitUntil(lambda: window.capture is None and not window.tuning_busy, timeout=240000)
-    assert capture.complete and len(capture.samples) == 15000, tuning.status.text()
-    from statistics import stdev
-    assert stdev(r[3] - r[5] for r in capture.samples) == pytest.approx(.003, rel=.12)
-    assert window.result is not None, tuning.status.text()
-    metrics = window.result.tuning.tuned_metrics
-    assert metrics.observed_delay_ms == 2 and metrics.measured_gyro_std_rad_s == pytest.approx(.003, rel=.12)
-    assert tuning.metrics.rowCount() == 8 and window.result.tuning.best.passed
-    assert tuning.apply.isEnabled(), window.monitor.connection.text()
-    tuning.apply.click()
-    qtbot.waitUntil(lambda: not window.pending and not window.ram_batch, timeout=10000)
-    assert window.ram_applied == len(GAIN_UNITS) and "已确认" in tuning.status.text(), tuning.status.text()
-    for item in window.registry.manifest["params"]:
-        assert window.registry.params[item["id"]] == pytest.approx(window.result.settings[item["name"]])
-    path = tmp_path / "ui.h"
-    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *args: (str(path), ""))
-    tuning.export.click()
-    assert path.read_text(encoding="ascii") == window.result.header
+def test_manual_record_then_replay_without_stopping_live_capture(window, qtbot, tmp_path, monkeypatch):
+    from PySide6.QtWidgets import QInputDialog, QFileDialog
+    window.note.setText("模拟俯仰")
+    window.record.click()
+    rid = window.recording_id
+    assert rid and window.note.isReadOnly() and not window.profile.isEnabled()
+    qtbot.waitUntil(lambda: len(window.reader.query_telemetry(recording_id=rid, motor_id=5)) >= 4)
+    window.record.click()
+    assert window.recording_id is None and window.profile.isEnabled()
+    last = window.reader.get_recording(rid)["last_seq"]
+    r = window.replay
+    window.tabs.setCurrentWidget(r)
+    assert r.rid == rid and r.source.currentText() == "Pitch"
+    assert not window.profile.isEnabled() and not window.record.isEnabled()
+    assert r.points and r.slider.maximum() > 0
+    r.play.click()
+    qtbot.waitUntil(lambda: r.slider.value() > 0)
+    qtbot.waitUntil(lambda: window.point.seq > last)
+    assert window.reader.get_recording(rid)["last_seq"] == last
+    monkeypatch.setattr(QInputDialog, "getText", lambda *a, **kw: ("备注改名", True))
+    r.rename.click()
+    assert "备注改名" in r.archive.currentText()
+    path = tmp_path / "gui.csv"
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *a: (str(path), "CSV"))
+    r.export.click()
+    assert "MOTOR_BATCH" in path.read_text(encoding="utf-8-sig")
+    window.tabs.setCurrentWidget(window.timeline)
+    qtbot.waitUntil(lambda: window.timeline.table.rowCount() > 0)
+    window.timeline.table.selectRow(0)
+    window.timeline.review.click()
+    assert window.tabs.currentWidget() == r and r.rid is None
+    assert r.faults.currentData() == 0 and r.window[0] == 0
+    assert not hasattr(window, "pending")

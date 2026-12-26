@@ -87,7 +87,7 @@ def test_qt_gimbal_and_chassis_role_panels_and_log_tab(qtbot, tmp_path):
     try:
         assert win.tabs.tabText(0) == "电机与波形"
         assert win.tabs.tabText(win.tabs.indexOf(win.timeline)) == "运行日志"
-        assert win.tabs.indexOf(win.tuning) == -1
+        assert not hasattr(win, "tuning")
         qtbot.waitUntil(lambda: win.ready and win.registry.shooter is not None, timeout=5000)
         assert win.monitor.role_badge.text() == "云台板"
         assert not win.monitor.shooter_panel.isHidden()

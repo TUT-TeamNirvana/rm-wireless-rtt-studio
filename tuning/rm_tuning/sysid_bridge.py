@@ -6,10 +6,9 @@ from io import StringIO
 from math import isfinite, sin, tau
 import os
 
-from .protocol import SYSID_FIELDS, Status
+from rm_rtt_workbench.core.protocol import SYSID_FIELDS, Status, SWEEP_DURATION_MS
 
 SWEEP_STATIC_MS = 6000
-SWEEP_DURATION_MS = 15000
 GAIN_UNITS = {
     "kp_pos": "1/s", "ki_pos": "1/s^2", "kd_pos": "1",
     "kp_vel": "N*m*s/rad", "ki_vel": "N*m/rad",
@@ -79,12 +78,16 @@ class SweepCapture:
                 raise ValueError(f"扫频中断或缺帧，收到 {len(self.samples)} 个原始采样")
             self.complete = True
             return True
-        for row in chunk["samples"]:
+        rows = chunk["samples"]
+        previous = self.samples[-1][0] if self.samples else None
+        if not rows or len(self.samples) + len(rows) > SWEEP_DURATION_MS:
+            raise ValueError("扫频采样数量无效，需重新采集")
+        for row in rows:
             if (len(row) != len(SYSID_FIELDS) or not all(map(isfinite, row)) or
-                    (self.samples and ((row[0] - self.samples[-1][0]) & 0xffffffff) != 1) or
-                    len(self.samples) >= SWEEP_DURATION_MS):
+                    (previous is not None and ((row[0] - previous) & 0xffffffff) != 1)):
                 raise ValueError("扫频采样无效或存在缺口，需重新采集")
-            self.samples.append(row)
+            previous = row[0]
+        self.samples.extend(rows)
         return False
 
     def csv(self):

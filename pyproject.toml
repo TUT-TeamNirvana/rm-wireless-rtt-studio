@@ -5,9 +5,9 @@ build-backend = "hatchling.build"
 [project]
 name = "rm-wireless-rtt-studio"
 version = "0.1.0"
-description = "RoboMaster wireless RTT telemetry, calibration, auto-tuning and read-only MCP diagnostics studio"
+description = "RoboMaster wireless RTT telemetry and read-only MCP diagnostics studio"
 requires-python = ">=3.11"
-dependencies = ["PySide6", "pyqtgraph", "numpy", "mcp>=1.20,<2", "rm-gimbal-sil"]
+dependencies = ["PySide6", "pyqtgraph", "numpy", "mcp>=1.20,<2"]
 
 [project.optional-dependencies]
 dev = ["pytest", "pytest-qt"]
@@ -22,9 +22,6 @@ dev-mode-dirs = ["build"]
 
 [tool.hatch.build.targets.wheel.sources]
 "src" = "rm_rtt_workbench"
-
-[tool.uv.sources]
-rm-gimbal-sil = { path = "submodules/rm-gimbal-sil", editable = true }
 
 [tool.pytest.ini_options]
 testpaths = ["test"]
