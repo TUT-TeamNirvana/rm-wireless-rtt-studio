@@ -15,7 +15,7 @@ class WavePlot(pg.PlotWidget):
 
     def __init__(self):
         super().__init__(background="#141416")
-        self.setMinimumHeight(112)
+        self.setMinimumHeight(220)
         self.showGrid(x=True, y=True, alpha=0.14)
         self.addLegend(offset=(12, 8))
         self.setMenuEnabled(False)
@@ -71,11 +71,12 @@ class WavePlot(pg.PlotWidget):
         self.setLabel("left", label, units=unit)
         for key in keys:
             if compare:
-                self.curves[key] = self.plot(pen=pg.mkPen(COLORS[0], width=2))
-                self.target = self.plot(pen=pg.mkPen(COLORS[1], width=2,
+                self.curves[key] = self.plot(pen=pg.mkPen(COLORS[0], width=2.4))
+                self.target = self.plot(pen=pg.mkPen(COLORS[1], width=2.2,
                                                      style=Qt.PenStyle.DashLine))
             else:
-                pen = pg.mkPen(COLORS[key % len(COLORS)], width=1.5)
+                color = COLORS[key % len(COLORS)] if isinstance(key, int) else COLORS[len(self.curves) % len(COLORS)]
+                pen = pg.mkPen(color, width=2.2)
                 self.curves[key] = self.plot(name=cards[key].title(), pen=pen)
 
     def render_samples(self, history, field, start, end):
@@ -88,19 +89,26 @@ class WavePlot(pg.PlotWidget):
                     self.target.clear()
                 continue
             times = np.fromiter((t for t, _ in rows), dtype=float)
-            values = np.fromiter((s[field] if s["online"] else np.nan for _, s in rows),
+            values = np.fromiter((s[field] if s.get("online", True) else np.nan for _, s in rows),
                                  dtype=float)
             valid = np.isfinite(values)
             # 每个标志表示是否连接当前点和下一个点，保留原始时间与数值。
             intervals = np.diff(times)
             connect = np.zeros(len(times), dtype=bool)
             connect[:-1] = valid[:-1] & valid[1:] & (intervals > 0) & (intervals <= GAP_MS)
+            # 若存在离散孤立点（如无线抖动导致相邻间隔 > GAP_MS），自动显示圆点避免黑屏不可见。
+            has_isolated = bool(valid.any() and not connect[:-1].all())
+            symbol = "o" if has_isolated and valid.sum() <= 200 else None
             if self.target is not None:
                 self.sources = np.fromiter((s["angle_source"] for _, s in rows), dtype=int)
                 connect[:-1] &= self.sources[1:] == self.sources[:-1]
                 targets = np.fromiter((s["target_deg"] for _, s in rows), dtype=float)
                 self.target.setData(times, targets, connect=connect.copy())
-            curve.setData(times, values, connect=connect)
+            pen_color = curve.opts["pen"].color()
+            curve.setData(times, values, connect=connect, symbol=symbol,
+                          symbolSize=5 if symbol else 0,
+                          symbolBrush=pen_color if symbol else None,
+                          symbolPen=None)
             visible_mask = valid & (times >= start) & (times <= end)
             visible = values[visible_mask]
             if self.target is not None:

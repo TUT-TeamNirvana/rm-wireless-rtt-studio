@@ -373,7 +373,7 @@ class MonitorWidget(QWidget):
         self._syncing_sub = False
         self._cap_mask = 0
         self.history = defaultdict(lambda: deque(maxlen=4096))
-        layout.addWidget(scroll(content), 4)
+        layout.addWidget(scroll(content), 3)
 
         selection = QHBoxLayout()
         selection.addWidget(QLabel("波形通道"))
@@ -408,7 +408,7 @@ class MonitorWidget(QWidget):
         canvas = QWidget()
         self.stack = QVBoxLayout(canvas)
         self.stack.setContentsMargins(0, 0, 0, 0)
-        layout.addWidget(scroll(canvas), 6)
+        layout.addWidget(scroll(canvas), 7)
         self.panels = []
         self.plot = self._add_panel()
         self.marker = self.plot.marker
@@ -575,7 +575,7 @@ class MonitorWidget(QWidget):
             ("shooter_r_fdb", sample["fric_right_fdb"]),
         ):
             rows = self.history[key]
-            rows.append((time_ms, {"shooter_rpm": value}))
+            rows.append((time_ms, {"shooter_rpm": value, "online": True}))
             while time_ms - rows[0][0] > 30000:
                 rows.popleft()
 
@@ -589,7 +589,7 @@ class MonitorWidget(QWidget):
             ("supcap_energy", "supcap_energy", sample["cap_energy_pct"]),
         ):
             rows = self.history[key]
-            rows.append((time_ms, {field: value}))
+            rows.append((time_ms, {field: value, "online": True}))
             while time_ms - rows[0][0] > 30000:
                 rows.popleft()
 
@@ -677,7 +677,7 @@ class MonitorWidget(QWidget):
     def draw(self):
         if self.last_arrival is not None:
             age = monotonic() - self.last_arrival
-            duration = self.times[-1] - self.times[0]
+            duration = (self.times[-1] - self.times[0]) if len(self.times) >= 2 else 0
             hz = 1000 * (len(self.times) - 1) / duration if duration > 0 else 0
             status = f"断流 {age:.1f} s" if age * 1000 > 1000 else f"采样 {hz:.1f} Hz"
             self.sampling.setText(status)
