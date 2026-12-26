@@ -1,20 +1,22 @@
-# RoboMaster RTT 工作台
+# rm-wireless-rtt-studio（RoboMaster 无线 RTT 调参与诊断工作台）
 
-在 Windows 上用一条双向 RTT 二进制通道监视整车、修改 RAM 参数、采集云台原始数据。没有开发板时，可从虚拟步兵或双关节台开始。工作台不会烧写 Flash。
+在 Windows 上用一条双向 RTT 二进制通道监视整车、修改 RAM 参数、采集云台原始数据并向本地 AI 暴露只读 MCP 时序诊断端口。没有开发板时，可从虚拟步兵或双关节台开始。工作台不会烧写 Flash。
+
+> **给其他 AI Agent 的部署与自动接入说明**：直接阅读仓库根目录的 [AGENTS.md](AGENTS.md)，内含一键部署自检命令、将 `mcu_sdk/` 自动接入任意 RM C/C++ 电控框架的 5 步检查清单，以及只读 MCP 排错调用顺序。
 
 ## 快速开始
 
-在仓库根目录打开 PowerShell。需要 Git、uv、Python 3.12、CMake、MinGW-w64 的 gcc、mingw32-make。Python 工程支持 3.11 及以上。新克隆时用 `git clone --recurse-submodules`，已有子模块且状态正确时无需更新。
+在仓库根目录打开 PowerShell。需要 Git、uv、Python 3.12、CMake、MinGW-w64 的 gcc、mingw32-make。Python 工程支持 3.11 及以上。新克隆时用 `git clone --recurse-submodules https://github.com/TUT-TeamNirvana/rm-wireless-rtt-studio.git`，已有子模块且状态正确时无需更新。
 
 ```powershell
-Set-Location D:\Project\rm-rtt-workbench
+Set-Location D:\Project\rm-wireless-rtt-studio
 $env:CMAKE_GENERATOR="MinGW Makefiles"
 $env:PYTHONDONTWRITEBYTECODE="1"
 uv sync --extra dev
-uv run rm-rtt-workbench qt --transport sim --profile infantry
+uv run rm-wireless-rtt-studio qt --transport sim --profile infantry
 ```
 
-在右上角切换为关节测试台，或直接运行 `uv run rm-rtt-workbench qt --transport sim --profile joint`。从无头测试切回桌面前运行 `Remove-Item Env:QT_QPA_PLATFORM -ErrorAction SilentlyContinue`。
+在右上角切换为关节测试台，或直接运行 `uv run rm-wireless-rtt-studio qt --transport sim --profile joint`（兼容旧命令别名 `rm-rtt-workbench`）。从无头测试切回桌面前运行 `Remove-Item Env:QT_QPA_PLATFORM -ErrorAction SilentlyContinue`。
 
 - 步兵有 4 个底盘 M3508、Yaw GM6020、Pitch DM4310、2 个摩擦轮和裁判系统。关节台只有 2 张卡片。仅 Pitch 或第一个关节使用动力学模型，其余通道是演示状态。
 - 勾选电机的“显示波形”，切换角度、角速度、限幅前期望力矩、实际输出力矩或温度。每条曲线保留最近 1000 个遥测点。显示刷新周期 100 ms，仿真常规遥测周期 20 ms，扫频原始数据周期 1 ms。
@@ -149,16 +151,16 @@ uv run rm-rtt-workbench qt --transport jlink
 
 ## 本地只读 MCP
 
-先运行 Qt 产生数据库，再在另一个终端运行 `uv run rm-rtt-workbench mcp`。支持 Streamable HTTP 的客户端可使用以下配置。
+先运行 Qt 产生数据库，再在另一个终端运行 `uv run rm-wireless-rtt-studio mcp`。支持 Streamable HTTP 的客户端可使用以下配置。
 
 ```json
-{"mcpServers":{"rm-rtt-workbench":{"url":"http://127.0.0.1:8765/mcp"}}}
+{"mcpServers":{"rm-wireless-rtt-studio":{"url":"http://127.0.0.1:8765/mcp"}}}
 ```
 
 也可让客户端直接启动标准输入输出模式。
 
 ```json
-{"mcpServers":{"rm-rtt-workbench":{"command":"uv","args":["--directory","D:/Project/rm-rtt-workbench","run","rm-rtt-workbench","mcp","--mcp-transport","stdio"]}}}
+{"mcpServers":{"rm-wireless-rtt-studio":{"command":"uv","args":["--directory","D:/Project/rm-wireless-rtt-studio","run","rm-wireless-rtt-studio","mcp","--mcp-transport","stdio"]}}}
 ```
 
 服务只绑定回环地址，使用 mode=ro 和 query_only。没有下行传输对象。先调用 list_boot_sessions 选 session_uid，再用 get_vehicle_manifest、query_rtt_logs、inspect_context_around_time、summarize_fault_timeline。省略会话时取最新记录。日志默认 INFO 以上 200 条，按车端毫秒筛选，默认上下文 ±500 ms。查询其他进程正在写的 WAL 库时，请保留同目录的共享内存和 WAL 文件。

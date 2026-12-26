@@ -3,9 +3,9 @@ requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [project]
-name = "rm-rtt-workbench"
+name = "rm-wireless-rtt-studio"
 version = "0.1.0"
-description = "RoboMaster RTT telemetry, calibration and read-only diagnostics"
+description = "RoboMaster wireless RTT telemetry, calibration, auto-tuning and read-only MCP diagnostics studio"
 requires-python = ">=3.11"
 dependencies = ["PySide6", "pyqtgraph", "numpy", "mcp>=1.20,<2", "rm-gimbal-sil"]
 
@@ -13,6 +13,7 @@ dependencies = ["PySide6", "pyqtgraph", "numpy", "mcp>=1.20,<2", "rm-gimbal-sil"
 dev = ["pytest", "pytest-qt"]
 
 [project.scripts]
+rm-wireless-rtt-studio = "rm_rtt_workbench.app.__main__:main"
 rm-rtt-workbench = "rm_rtt_workbench.app.__main__:main"
 
 [tool.hatch.build.targets.wheel]
