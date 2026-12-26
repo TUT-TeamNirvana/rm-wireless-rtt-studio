@@ -1,0 +1,34 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "rm-rtt-workbench"
+version = "0.1.0"
+description = "RoboMaster RTT telemetry, calibration and read-only diagnostics"
+requires-python = ">=3.11"
+dependencies = ["PySide6", "pyqtgraph", "numpy", "mcp>=1.20,<2", "rm-gimbal-sil"]
+
+[project.optional-dependencies]
+dev = ["pytest", "pytest-qt"]
+
+[project.scripts]
+rm-rtt-workbench = "rm_rtt_workbench.app.__main__:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src"]
+dev-mode-dirs = ["build"]
+
+[tool.hatch.build.targets.wheel.sources]
+"src" = "rm_rtt_workbench"
+
+[tool.uv.sources]
+rm-gimbal-sil = { path = "submodules/rm-gimbal-sil", editable = true }
+
+[tool.pytest.ini_options]
+testpaths = ["test"]
+qt_api = "pyside6"
+addopts = "--basetemp=build/pytest-tmp"
+
+[tool.hatch.build.targets.wheel.hooks.custom]
+path = 'src/__init__.py'

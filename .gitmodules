@@ -1,0 +1,3 @@
+[submodule "submodules/rm-gimbal-sil"]
+	path = submodules/rm-gimbal-sil
+	url = https://github.com/TUT-TeamNirvana/rm-gimbal-sil.git

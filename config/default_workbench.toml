@@ -1,0 +1,36 @@
+transport = "openocd"
+
+[openocd]
+host = "127.0.0.1"
+rtt_port = 9090
+auto_launch = false
+executable = "openocd"
+interface_cfg = "interface/cmsis-dap.cfg"
+target_cfg = "target/stm32f4x.cfg"
+rtt_Block_address = "0x20000000"
+rtt_search_size = 0x20000
+rtt_channel = 0
+
+[jlink]
+host = "127.0.0.1"
+rtt_port = 19021
+
+[sim]
+profile = "infantry"
+delay_ms = 2.0
+gyro_white_std_rad_s = 0.003
+seed = 42
+
+[watcher]
+reconnect_interval_ms = 150
+
+[safety]
+heartbeat_interval_ms = 50
+heartbeat_timeout_ms = 200
+
+[storage]
+db_path = "../build/workbench.sqlite3"
+
+[mcp]
+host = "127.0.0.1"
+port = 8765
