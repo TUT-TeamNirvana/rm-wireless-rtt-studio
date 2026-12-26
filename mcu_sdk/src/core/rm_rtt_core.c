@@ -423,6 +423,10 @@ static void command(rm_rtt_t *c, uint32_t now)
     float effective = 0, amplitude;
     rm_rtt_status_t status = RM_RTT_INVALID;
     if (f->msg_type == MSG_CMD_GET_MANIFEST && !f->payload_len) {
+        if (c->requested && c->boot.used) {
+            /* 已经握手过再次重连时，优先清空过期积压避免日志雪崩卡住 MANIFEST。 */
+            c->boot.head = c->boot.used = 0;
+        }
         c->requested = 1;
         c->announced = 0;
         return;

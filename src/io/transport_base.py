@@ -70,7 +70,8 @@ class RttWatcher:
         self.db_path = db_path
         self.interval_s = reconnect_interval_ms / 1000.0
         self.heartbeat_s = heartbeat_interval_ms / 1000.0
-        self.dead_s = heartbeat_timeout_ms / 1000.0
+        # 200 ms 是扫频安全看门狗；普通只读无线监控链路允许最高 1.5 s 无线抖动再判重连。
+        self.dead_s = max(1.5, heartbeat_timeout_ms / 1000.0)
         self.on_frame = on_frame
         self.on_state = on_state
         self._halt = Event()

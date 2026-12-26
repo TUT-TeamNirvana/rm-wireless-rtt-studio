@@ -11,11 +11,12 @@ target_cfg = "target/stm32f4x.cfg"
 cmsis_dap_usb_bulk = true
 transport = "swd"
 adapter_serial = "134244635068"
-adapter_speed = 500
+adapter_speed = 800
 cmsis_dap_quirk = true
 rtt_Block_address = "0x20000000"
 rtt_search_size = 0x20000
 rtt_channel = 1
+rtt_polling_interval = 10
 
 [jlink]
 host = "127.0.0.1"

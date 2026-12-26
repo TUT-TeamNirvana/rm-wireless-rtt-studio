@@ -679,7 +679,7 @@ class MonitorWidget(QWidget):
             age = monotonic() - self.last_arrival
             duration = self.times[-1] - self.times[0]
             hz = 1000 * (len(self.times) - 1) / duration if duration > 0 else 0
-            status = f"断流 {age:.1f} s" if age * 1000 > GAP_MS else f"采样 {hz:.1f} Hz"
+            status = f"断流 {age:.1f} s" if age * 1000 > 1000 else f"采样 {hz:.1f} Hz"
             self.sampling.setText(status)
         if not self.dirty or (self.frozen is not None and self.layout_key is not None):
             return
