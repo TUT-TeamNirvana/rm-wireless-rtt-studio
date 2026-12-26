@@ -9,17 +9,20 @@ class RegistryModel:
         self.motors = {}
         self.motor_names = {}
         self.referee = None
+        self.shooter = None
+        self.supcap = None
         self.health = None
         self.params = {}
 
     def apply(self, msg: Msg, data) -> list[tuple[str, dict]]:
         events = []
         if msg == Msg.MANIFEST:
-            if self.manifest and any(self.manifest[k] != data[k] for k in
-                                     ("vehicle", "motors", "params", "has_referee", "sweep")):
+            if self.manifest and any(self.manifest.get(k) != data.get(k) for k in
+                                     ("vehicle", "board_role", "cap_stream_mask",
+                                      "motors", "params", "has_referee", "sweep")):
                 self.motors.clear()
                 self.params.clear()
-                self.referee = self.health = None
+                self.referee = self.shooter = self.supcap = self.health = None
             self.manifest = data
             self.motor_names = {motor["id"]: motor["name"] for motor in data["motors"]}
             self.motors = {key: value for key, value in self.motors.items()
@@ -46,6 +49,23 @@ class RegistryModel:
                 events.append(("REFEREE_ONLINE" if data["online"] else "REFEREE_OFFLINE",
                                dict(online=data["online"])))
             self.referee = data
+        elif msg == Msg.SHOOTER:
+            if self.shooter is not None:
+                if data["jam_state"] != 0 and self.shooter["jam_state"] == 0:
+                    events.append(("SHOOTER_JAM", dict(jam_state=data["jam_state"],
+                                                       jam_count=data["jam_count"])))
+                if data["fault"] != 0 and self.shooter["fault"] != data["fault"]:
+                    events.append(("SHOOTER_FAULT", dict(fault=data["fault"])))
+            self.shooter = data
+        elif msg == Msg.SUPCAP:
+            if self.supcap is not None:
+                if self.supcap["online"] != data["online"]:
+                    events.append(("SUPCAP_ONLINE" if data["online"] else "SUPCAP_OFFLINE",
+                                   dict(online=data["online"])))
+                if (data["status_flags"] & 0x7F) and (
+                        (self.supcap["status_flags"] & 0x7F) != (data["status_flags"] & 0x7F)):
+                    events.append(("SUPCAP_FAULT", dict(status_flags=data["status_flags"])))
+            self.supcap = data
         elif msg == Msg.HEALTH:
             self.health = data
         elif msg == Msg.PARAM_SNAPSHOT:

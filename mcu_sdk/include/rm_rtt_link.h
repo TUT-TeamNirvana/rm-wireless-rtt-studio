@@ -26,8 +26,19 @@ typedef struct {
 typedef struct { unsigned channel; } rm_rtt_segger_io_t;
 typedef void (*rm_rtt_torque_hook_t)(void *user, float tau_nm);
 
+/* 角度对按电机注册顺序排列。无目标时保留原始反馈。 */
+typedef enum {
+    RM_ANGLE_INACTIVE, RM_ANGLE_JOINT, RM_ANGLE_IMU, RM_ANGLE_WORLD
+} rm_angle_source_t;
+
+typedef struct {
+    rm_angle_source_t source;
+    float target_rad, feedback_rad;
+} rm_rtt_angle_t;
+
 typedef struct {
     rm_rtt_io_t io;
+    const rm_rtt_angle_t *angles;
     rm_rtt_bootbuf_t boot;
     rm_rtt_decoder_t decoder;
     rm_rtt_frame_t incoming, outgoing;
@@ -35,12 +46,16 @@ typedef struct {
     rm_rtt_motor_desc_t motors[RM_RTT_MAX_MOTORS];
     rm_rtt_param_desc_t params[RM_RTT_MAX_PARAMS];
     const rm_rtt_referee_sample_t *referee;
+    const rm_rtt_shooter_sample_t *shooter;
+    const rm_rtt_supcap_sample_t *supcap;
     const float *sweep_theta_rad;
     rm_rtt_torque_hook_t torque_hook;
     void *torque_user;
     char vehicle[RM_RTT_TEXT_MAX + 1u];
     uint32_t seq, last_heartbeat_ms, sweep_start_ms, sample_count;
-    uint16_t boot_id;
+    uint32_t sub_motor_mask;
+    uint16_t boot_id, cap_stream_mask, sub_stream_mask;
+    uint8_t board_role;
     uint8_t motor_count, param_count, requested, announced, heartbeat_seen, sweep_active, chunk_count;
     float theta_min, theta_max, torque_limit_nm, amplitude_nm;
     uint8_t chunk[1u + 28u * RM_RTT_SYSID_BATCH];
@@ -53,10 +68,13 @@ rm_rtt_io_t rm_rtt_segger_io(rm_rtt_segger_io_t *adapter);
 /* One control-loop owner. Register before the first poll. Use static storage. */
 void rm_rtt_early_init(rm_rtt_t *ctx, uint16_t boot_id, rm_rtt_io_t io_ops);
 int rm_rtt_set_vehicle(rm_rtt_t *ctx, const char *name);
+int rm_rtt_set_board_role(rm_rtt_t *ctx, rm_rtt_board_role_t role);
 int rm_rtt_register_motor(rm_rtt_t *ctx, const char *name, const char *group,
                          rm_rtt_motor_type_t model, uint16_t bus_id,
                          const rm_rtt_motor_sample_t *sample);
 int rm_rtt_register_referee(rm_rtt_t *ctx, const rm_rtt_referee_sample_t *sample);
+int rm_rtt_register_shooter(rm_rtt_t *ctx, const rm_rtt_shooter_sample_t *sample);
+int rm_rtt_register_supcap(rm_rtt_t *ctx, const rm_rtt_supcap_sample_t *sample);
 int rm_rtt_register_param_f32(rm_rtt_t *ctx, uint16_t id, const char *name,
                              const char *unit, float *value, float min_v, float max_v);
 int rm_rtt_bind_sweep_axis(rm_rtt_t *ctx, const float *theta_enc_rad,

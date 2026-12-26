@@ -71,7 +71,7 @@ def load_config(path: str | Path, *, transport: str | None = None,
     timeout = field("safety", "heartbeat_timeout_ms", (int,), lambda value: value == 200)
     if interval >= timeout:
         raise ConfigError("Heartbeat interval must be smaller than the MCU timeout")
-    profiles = ("infantry", "joint")
+    profiles = ("infantry", "gimbal", "chassis", "joint")
     field("sim", "profile", (str,), lambda value: value in profiles)
     field("sim", "delay_ms", (int, float), lambda value: value == 2)
     field("sim", "gyro_white_std_rad_s", (int, float), positive)

@@ -78,6 +78,7 @@ class RttWatcher:
         self._queued = deque()
         self._boot_id = None
         self._seq = 0
+        self.rx_bytes = 0
         self._thread = Thread(target=self._run, name="RTT capture", daemon=True)
 
     def start(self):
@@ -92,7 +93,8 @@ class RttWatcher:
         return self._seq
 
     def send(self, command: Msg, payload: bytes = b"") -> int:
-        if command not in (Msg.SET_PARAM, Msg.RESET_PARAMS, Msg.SWEEP_START, Msg.SWEEP_STOP):
+        if command not in (Msg.SET_PARAM, Msg.RESET_PARAMS, Msg.SWEEP_START,
+                           Msg.SWEEP_STOP, Msg.SET_SUBSCRIPTION):
             raise ValueError("Unsupported command from the desktop")
         with self._lock:
             if self._boot_id is None or self._halt.is_set():
@@ -144,6 +146,8 @@ class RttWatcher:
             if boot is not None and now - last_rx > self.dead_s:
                 self._boot()
                 boot = None
+                # 断流后立即重取注册表，避免等待上一轮请求的重试期限。
+                request_at = now
                 self.on_state("RTT 无上行数据 · 重新请求注册表")
             if boot is None and now >= request_at:
                 self._send_link_frame(Msg.GET_MANIFEST, 0)
@@ -160,6 +164,7 @@ class RttWatcher:
             chunk = self.transport.read(16384, min(10, max(1, int(self.heartbeat_s * 250))))
             if not chunk:
                 continue
+            self.rx_bytes += len(chunk)
             frames = decoder.feed(chunk)
             if not frames:
                 continue

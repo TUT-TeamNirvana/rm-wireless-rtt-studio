@@ -12,7 +12,7 @@ from PySide6.QtCore import QTimer, Signal
 from PySide6.QtWidgets import (QComboBox, QFileDialog, QHBoxLayout, QLabel, QMainWindow,
                                QTabWidget, QVBoxLayout, QWidget)
 
-from ..core.protocol import LEVELS, Msg, Status
+from ..core.protocol import LEVELS, Msg, Status, Stream
 from ..core.registry_model import RegistryModel
 from ..core.sysid_bridge import SweepCapture, identify_and_tune, init_tuner_worker, ram_updates
 from ..io.storage_sqlite import SQLiteReader
@@ -23,20 +23,219 @@ from ..io.transport_sim import VirtualRobotTransport
 from .qt_widgets import MonitorWidget, TimelineWidget, TuningWidget, number
 
 STYLE = """
-QMainWindow, QWidget { background: #101823; color: #e1edf7; font-size: 13px; }
-QLabel#vehicleTitle { font-size: 25px; font-weight: 650; color: #e8f4ff; }
-QGroupBox { border: 1px solid #2b4057; border-radius: 6px; margin-top: 12px;
-            padding: 10px 7px 6px; font-weight: 600; }
-QGroupBox::title { subcontrol-origin: margin; left: 10px; color: #83d2f2; }
-QTabBar::tab { background: #192735; padding: 9px 20px; }
-QTabBar::tab:selected { background: #254159; color: #a9e6ff; }
-QPushButton, QComboBox, QLineEdit, QDoubleSpinBox { background: #21354a;
-    border: 1px solid #365775; padding: 5px 8px; border-radius: 4px; }
-QPushButton:hover { background: #325674; }
-QPushButton:disabled { color: #8293a6; background: #1a2531; }
-QHeaderView::section { color: #a9c5d9; background: #1c3043; padding: 5px; border: 0; }
-QTableWidget, QPlainTextEdit { background: #141f2d; gridline-color: #294057; }
-QTableWidget::item:selected { background: #286084; color: #fff; }
+QMainWindow, QWidget {
+    background: #0d0d0f;
+    color: #f5f5f7;
+    font-family: "Segoe UI Variable Text", "Segoe UI", "PingFang SC", "Microsoft YaHei UI", sans-serif;
+    font-size: 13px;
+}
+QLabel#appTitle {
+    font-size: 15px;
+    font-weight: 600;
+    color: #f5f5f7;
+    letter-spacing: 0.2px;
+}
+QLabel#transportPill {
+    background: #1c1c1e;
+    color: #8e8e93;
+    border: 1px solid rgba(84, 84, 88, 0.55);
+    border-radius: 10px;
+    padding: 3px 10px;
+    font-size: 11px;
+    font-weight: 600;
+}
+QLabel#vehicleTitle {
+    font-size: 22px;
+    font-weight: 700;
+    color: #ffffff;
+    letter-spacing: -0.3px;
+}
+QLabel#secondaryText {
+    color: rgba(235, 235, 245, 0.65);
+    font-size: 12px;
+}
+QScrollArea {
+    border: none;
+    background: transparent;
+}
+QScrollArea > QWidget > QWidget {
+    background: transparent;
+}
+QGroupBox {
+    background: #1c1c1e;
+    border: 1px solid rgba(84, 84, 88, 0.45);
+    border-radius: 12px;
+    margin-top: 22px;
+    padding: 14px 14px 12px 14px;
+    font-weight: 600;
+}
+QGroupBox::title {
+    subcontrol-origin: margin;
+    subcontrol-position: top left;
+    left: 12px;
+    top: 2px;
+    padding: 0 4px;
+    color: rgba(235, 235, 245, 0.68);
+    font-size: 12px;
+    font-weight: 600;
+}
+QGroupBox#motorCard {
+    background: #242426;
+    border: 1px solid rgba(84, 84, 88, 0.42);
+    border-radius: 10px;
+    margin-top: 18px;
+    padding: 12px 12px 10px 12px;
+}
+QGroupBox#motorCard::title {
+    color: #ffffff;
+    font-size: 13px;
+    font-weight: 600;
+}
+QTabWidget::pane {
+    border: none;
+    background: transparent;
+    margin-top: 8px;
+}
+QTabBar {
+    background: #1c1c1e;
+    border-radius: 10px;
+}
+QTabBar::tab {
+    background: transparent;
+    color: rgba(235, 235, 245, 0.65);
+    padding: 7px 18px;
+    margin: 3px;
+    border-radius: 7px;
+    font-weight: 500;
+    min-height: 20px;
+}
+QTabBar::tab:hover {
+    color: #ffffff;
+    background: rgba(120, 120, 128, 0.20);
+}
+QTabBar::tab:selected {
+    background: #3a3a3c;
+    color: #ffffff;
+    font-weight: 600;
+}
+QPushButton {
+    background: #2c2c2e;
+    color: #f5f5f7;
+    border: 1px solid rgba(84, 84, 88, 0.55);
+    padding: 5px 14px;
+    border-radius: 8px;
+    min-height: 20px;
+    font-weight: 500;
+}
+QPushButton:hover {
+    background: #3a3a3c;
+    border-color: rgba(120, 120, 128, 0.75);
+}
+QPushButton:pressed {
+    background: #0a84ff;
+    border-color: #0a84ff;
+    color: #ffffff;
+}
+QPushButton:checked {
+    background: #0974df;
+    border-color: #0a84ff;
+    color: #ffffff;
+}
+QPushButton:disabled {
+    color: rgba(235, 235, 245, 0.30);
+    background: #1c1c1e;
+    border-color: rgba(84, 84, 88, 0.25);
+}
+QComboBox, QLineEdit, QDoubleSpinBox {
+    background: #1c1c1e;
+    color: #f5f5f7;
+    border: 1px solid rgba(84, 84, 88, 0.55);
+    padding: 5px 10px;
+    border-radius: 8px;
+    min-height: 20px;
+}
+QComboBox:hover, QLineEdit:hover, QDoubleSpinBox:hover {
+    border-color: rgba(142, 142, 147, 0.8);
+}
+QComboBox:focus, QLineEdit:focus, QDoubleSpinBox:focus {
+    border-color: #0a84ff;
+}
+QComboBox::drop-down {
+    border: none;
+    width: 22px;
+}
+QComboBox QAbstractItemView {
+    background: #2c2c2e;
+    color: #f5f5f7;
+    border: 1px solid rgba(84, 84, 88, 0.7);
+    border-radius: 8px;
+    selection-background-color: #0a84ff;
+    selection-color: #ffffff;
+    outline: none;
+}
+QCheckBox {
+    spacing: 7px;
+    color: #f5f5f7;
+}
+QCheckBox::indicator {
+    width: 16px;
+    height: 16px;
+    border-radius: 5px;
+    border: 1px solid rgba(142, 142, 147, 0.65);
+    background: #2c2c2e;
+}
+QCheckBox::indicator:checked {
+    background: #0a84ff;
+    border-color: #0a84ff;
+}
+QProgressBar {
+    background: #2c2c2e;
+    border: none;
+    border-radius: 6px;
+    height: 18px;
+    text-align: center;
+    color: #ffffff;
+    font-size: 11px;
+    font-weight: 600;
+}
+QProgressBar::chunk {
+    background: #0a84ff;
+    border-radius: 6px;
+}
+QHeaderView::section {
+    color: rgba(235, 235, 245, 0.65);
+    background: #1c1c1e;
+    padding: 6px 8px;
+    border: none;
+    border-bottom: 1px solid rgba(84, 84, 88, 0.45);
+    font-weight: 600;
+}
+QTableWidget, QPlainTextEdit {
+    background: #141416;
+    border: 1px solid rgba(84, 84, 88, 0.45);
+    border-radius: 10px;
+    gridline-color: rgba(84, 84, 88, 0.30);
+}
+QTableWidget::item:selected {
+    background: #0974df;
+    color: #ffffff;
+}
+QScrollBar:vertical {
+    background: transparent;
+    width: 8px;
+    margin: 2px;
+}
+QScrollBar::handle:vertical {
+    background: rgba(142, 142, 147, 0.40);
+    border-radius: 4px;
+    min-height: 24px;
+}
+QScrollBar::handle:vertical:hover {
+    background: rgba(142, 142, 147, 0.65);
+}
+QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {
+    height: 0;
+}
 """
 
 
@@ -56,6 +255,9 @@ class WorkbenchWindow(QMainWindow):
         self.ready = False
         self.point = None
         self.arrivals = deque()
+        self._rx_bytes_prev = 0
+        self._rx_bytes_at = monotonic()
+        self._rx_kbps = 0.0
         self.pending = {}
         self.capture = self.result = None
         self.capture_deadline = None
@@ -74,12 +276,19 @@ class WorkbenchWindow(QMainWindow):
         base = QVBoxLayout(root)
         base.setContentsMargins(16, 12, 16, 12)
         header = QHBoxLayout()
-        header.addWidget(QLabel("RoboMaster RTT 工作台"))
+        header.setSpacing(10)
+        app_title = QLabel("RoboMaster RTT Studio")
+        app_title.setObjectName("appTitle")
+        header.addWidget(app_title)
         header.addStretch()
-        header.addWidget(QLabel(config.transport.upper()))
+        transport_pill = QLabel(config.transport.upper())
+        transport_pill.setObjectName("transportPill")
+        header.addWidget(transport_pill)
         self.profile = QComboBox()
         self.profile.addItem("全车步兵", "infantry")
         self.profile.addItem("关节测试台", "joint")
+        self.profile.addItem("哨兵云台板", "gimbal")
+        self.profile.addItem("哨兵底盘板", "chassis")
         self.profile.setCurrentIndex(self.profile.findData(config.sim["profile"]))
         if config.transport == "sim":
             header.addWidget(self.profile)
@@ -88,9 +297,12 @@ class WorkbenchWindow(QMainWindow):
         base.addLayout(header)
         self.tabs = QTabWidget()
         self.monitor, self.timeline, self.tuning = MonitorWidget(), TimelineWidget(), TuningWidget()
-        self.tabs.addTab(self.monitor, "整车监控")
-        self.tabs.addTab(self.timeline, "上电时序")
-        self.tabs.addTab(self.tuning, "RAM 调参与扫频")
+        self.tabs.addTab(self.monitor, "电机与波形")
+        self.shooter_tab_index = self.tabs.addTab(self.monitor.shooter_tab, "发射机构")
+        self.supcap_tab_index = self.tabs.addTab(self.monitor.supcap_tab, "超级电容")
+        self.tabs.addTab(self.timeline, "运行日志")
+        self.tabs.setTabVisible(self.shooter_tab_index, False)
+        self.tabs.setTabVisible(self.supcap_tab_index, False)
         base.addWidget(self.tabs)
         self.setCentralWidget(root)
 
@@ -105,7 +317,11 @@ class WorkbenchWindow(QMainWindow):
         self.tuning.stop_requested.connect(lambda: self._send(Msg.SWEEP_STOP))
         self.tuning.apply_requested.connect(self._apply)
         self.tuning.export_requested.connect(self._export)
+        self.monitor.subscription_changed.connect(self._set_subscription)
         self.profile.currentIndexChanged.connect(self._connect)
+        self.plot_timer = QTimer(self, interval=33)
+        self.plot_timer.timeout.connect(self.monitor.draw)
+        self.plot_timer.start()
         self.timer = QTimer(self, interval=100)
         self.timer.timeout.connect(self._refresh)
         self.timer.start()
@@ -145,6 +361,9 @@ class WorkbenchWindow(QMainWindow):
         self.registry = RegistryModel()
         self.point = None
         self.arrivals.clear()
+        self._rx_bytes_prev = 0
+        self._rx_bytes_at = monotonic()
+        self._rx_kbps = 0.0
         self.pending.clear()
         self.ram_batch.clear()
         self.ram_applied = 0
@@ -154,6 +373,8 @@ class WorkbenchWindow(QMainWindow):
         self.tuning_busy = False
         self.tuning.metrics.setRowCount(0)
         self.monitor.rebuild(dict(vehicle="等待车辆", motors=[], has_referee=False))
+        self.tabs.setTabVisible(self.shooter_tab_index, False)
+        self.tabs.setTabVisible(self.supcap_tab_index, False)
         self.monitor.referee.setText("等待车辆注册表")
         self.monitor.health.setText("Boot ID —  |  运行时间 — ms  |  帧率 — /s  |  丢包 —")
         self.tuning.rebuild(dict(params=[], sweep=None), {})
@@ -187,21 +408,33 @@ class WorkbenchWindow(QMainWindow):
         edges = self.registry.apply(msg, data)
         if msg == Msg.MANIFEST:
             self.ready = True
-            descriptors = ("vehicle", "motors", "params", "has_referee", "sweep")
-            if previous is None or any(previous[k] != data[k] for k in descriptors):
+            descriptors = ("vehicle", "board_role", "cap_stream_mask",
+                           "motors", "params", "has_referee", "sweep")
+            if previous is None or any(previous.get(k) != data.get(k) for k in descriptors):
                 self.result = None
                 self.tuning.metrics.setRowCount(0)
                 self.monitor.rebuild(data)
+                caps = int(data.get("cap_stream_mask", 0))
+                self.tabs.setTabVisible(self.shooter_tab_index, bool(caps & Stream.SHOOTER))
+                self.tabs.setTabVisible(self.supcap_tab_index, bool(caps & Stream.SUPCAP))
                 if self.registry.motors:
                     self.monitor.update_motors(point.mcu_ms, self.registry.motors.values())
                 if self.registry.referee:
                     self.monitor.update_referee(self.registry.referee)
+                if self.registry.shooter:
+                    self.monitor.update_shooter(point.mcu_ms, self.registry.shooter)
+                if self.registry.supcap:
+                    self.monitor.update_supcap(point.mcu_ms, self.registry.supcap)
                 self.tuning.rebuild(data, self.registry.params)
             self._enable()
         elif msg == Msg.MOTOR_BATCH:
             self.monitor.update_motors(point.mcu_ms, data)
         elif msg == Msg.REFEREE and (previous is None or previous["has_referee"]):
             self.monitor.update_referee(data)
+        elif msg == Msg.SHOOTER:
+            self.monitor.update_shooter(point.mcu_ms, data)
+        elif msg == Msg.SUPCAP:
+            self.monitor.update_supcap(point.mcu_ms, data)
         elif msg == Msg.PARAM_SNAPSHOT:
             self.tuning.update_values(self.registry.params, update_editor=True)
         elif msg == Msg.ACK:
@@ -231,6 +464,14 @@ class WorkbenchWindow(QMainWindow):
 
     def _set_param(self, key, value):
         self._send(Msg.SET_PARAM, pack("<Hf", key, value))
+
+    def _set_subscription(self, stream_mask, motor_mask):
+        if self.watcher is None or not self.ready:
+            return
+        try:
+            self.watcher.send(Msg.SET_SUBSCRIPTION, pack("<HI", stream_mask, motor_mask))
+        except (OSError, ValueError) as exc:
+            self.monitor.connection.setText(f"订阅下发失败 · {exc}")
 
     def _ack(self, data):
         seq = data["request_seq"]
@@ -412,20 +653,27 @@ class WorkbenchWindow(QMainWindow):
             now_ms = time_ns() // 1_000_000
             while self.arrivals and self.arrivals[0] <= now_ms - 1000:
                 self.arrivals.popleft()
+            if self.watcher is not None:
+                dt_bw = now - self._rx_bytes_at
+                if dt_bw >= 0.5:
+                    cur_bytes = self.watcher.rx_bytes
+                    self._rx_kbps = max(0, cur_bytes - self._rx_bytes_prev) / dt_bw / 1024.0
+                    self._rx_bytes_prev = cur_bytes
+                    self._rx_bytes_at = now
             h = self.registry.health or {}
             manifest = self.registry.manifest or {}
             self.monitor.health.setText(
                 f"Boot ID {self.point.boot_id}  |  运行 {self.point.mcu_ms} ms  |  "
-                f"{len(self.arrivals)} 帧/s  |  丢包 {self.point.dropped_frames}  |  "
+                f"{len(self.arrivals)} 帧/s  |  带宽 {self._rx_kbps:.1f} KB/s  |  丢包 {self.point.dropped_frames}  |  "
                 f"上电队列丢弃 {manifest.get('boot_dropped_frames', '—')}  |  "
                 f"CPU {number(h.get('cpu_pct'), 1)}%  |  CAN 错误 {h.get('can_error_count', '—')}")
-            self.monitor.draw()
         if self.session_uid is not None and self.logs_dirty:
             self.logs_dirty = False
             self._paint_logs()
 
     def closeEvent(self, event):
         self.generation += 1
+        self.plot_timer.stop()
         self.timer.stop()
         self._close_transport()
         self.pool.shutdown(wait=False, cancel_futures=True)

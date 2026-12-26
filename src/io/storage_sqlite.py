@@ -120,7 +120,7 @@ class SQLiteStorage:
                        (*base, LEVELS.index(body["level"]), body["tag"], body["message"]))
             if body["tag"] == "watchdog":
                 event("WATCHDOG", body)
-        elif msg in (Msg.MOTOR_BATCH, Msg.REFEREE, Msg.HEALTH):
+        elif msg in (Msg.MOTOR_BATCH, Msg.REFEREE, Msg.SHOOTER, Msg.SUPCAP, Msg.HEALTH):
             db.execute("INSERT INTO telemetry_snapshots VALUES (?, ?, ?, ?, ?, ?)",
                        (*base, msg.name, _json(body)))
 

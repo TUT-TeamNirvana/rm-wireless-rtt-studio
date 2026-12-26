@@ -2,7 +2,7 @@
 
 from binascii import crc_hqx
 from dataclasses import dataclass
-from enum import IntEnum
+from enum import IntEnum, IntFlag
 from math import isfinite
 from struct import Struct, error as StructError, pack
 
@@ -13,11 +13,42 @@ MAX_ENCODED = MAX_RAW + MAX_RAW // 254 + 1
 SAMPLE = Struct("<I6f")
 LEVELS = ("DEBUG", "INFO", "WARN", "ERROR")
 MODELS = ("CUSTOM", "M3508", "GM6020", "M2006", "DM4310")
+BOARD_ROLES = ("UNKNOWN", "GIMBAL", "CHASSIS", "FULL")
+BOARD_ROLE_LABELS = {
+    "UNKNOWN": "未知板型",
+    "GIMBAL": "云台板",
+    "CHASSIS": "底盘板",
+    "FULL": "全车控制板",
+}
 MOTOR_FIELDS = ("theta_rad", "omega_rad_s", "tau_desired_nm", "tau_actual_nm", "temp_c")
 REFEREE_FIELDS = ("online", "hp", "max_hp", "power_w", "power_limit_w", "buffer_j", "heat")
+SHOOTER_FIELDS = (
+    "enabled", "armed", "fric_at_speed", "heat_allowed",
+    "mode", "jam_state", "fault",
+    "heat", "heat_limit", "jam_count",
+    "fric_left_ref", "fric_left_fdb", "fric_right_ref", "fric_right_fdb",
+    "trigger_speed", "trigger_current",
+)
+SUPCAP_FIELDS = (
+    "online", "output_disabled", "using_cap", "boost_enabled",
+    "state", "status_flags",
+    "cap_energy_pct", "chassis_power_w", "power_limit_w",
+    "referee_limit_w", "final_limit_w", "energy_buffer_j",
+)
 ACK_FIELDS = ("command", "status", "clamped", "request_seq", "id", "effective")
 HEALTH_FIELDS = ("cpu_pct", "can_error_count")
 SYSID_FIELDS = ("t_ms", "theta_ref", "theta_imu", "omega_imu", "theta_enc", "omega_enc", "tau_cmd")
+
+
+class Stream(IntFlag):
+    MOTORS = 1 << 0
+    ANGLES = 1 << 1
+    REFEREE = 1 << 2
+    SHOOTER = 1 << 3
+    SUPCAP = 1 << 4
+    HEALTH = 1 << 5
+    LOGS = 1 << 6
+    ALL = 0x7F
 
 
 class ProtocolError(ValueError):
@@ -33,12 +64,15 @@ class Msg(IntEnum):
     PARAM_SNAPSHOT = 6
     SYSID_CHUNK = 7
     ACK = 8
+    SHOOTER = 9
+    SUPCAP = 10
     GET_MANIFEST = 0x81
     SET_PARAM = 0x82
     RESET_PARAMS = 0x83
     SWEEP_START = 0x84
     SWEEP_STOP = 0x85
     HEARTBEAT = 0x86
+    SET_SUBSCRIPTION = 0x87
 
 
 class Status(IntEnum):
@@ -176,9 +210,22 @@ class _Reader:
 def encode_manifest(manifest: dict) -> bytes:
     motors, params = manifest["motors"], manifest["params"]
     sweep = manifest["sweep"]
-    flags = int(manifest["has_referee"]) | (2 if sweep else 0)
+    has_ext = any(k in manifest for k in ("board_role", "cap_stream_mask",
+                                          "sub_stream_mask", "sub_motor_mask"))
+    flags = int(manifest["has_referee"]) | (2 if sweep else 0) | (4 if has_ext else 0)
     data = [wire_text(manifest["vehicle"]), pack("<BBBI", flags, len(motors), len(params),
                                                 manifest["boot_dropped_frames"])]
+    if has_ext:
+        role_name = manifest.get("board_role", "FULL")
+        role_idx = BOARD_ROLES.index(role_name) if isinstance(role_name, str) else int(role_name)
+        all_motors = (1 << len(motors)) - 1
+        default_caps = int(Stream.HEALTH | Stream.LOGS |
+                           (Stream.MOTORS if motors else 0) |
+                           (Stream.REFEREE if manifest["has_referee"] else 0))
+        caps = int(manifest.get("cap_stream_mask", default_caps))
+        sub_streams = int(manifest.get("sub_stream_mask", caps)) & caps
+        sub_motors = int(manifest.get("sub_motor_mask", all_motors)) & all_motors
+        data.append(pack("<BHHI", role_idx, caps, sub_streams, sub_motors))
     if sweep:
         data.append(pack("<3f", sweep["theta_min_rad"], sweep["theta_max_rad"],
                          sweep["torque_limit_nm"]))
@@ -194,8 +241,23 @@ def encode_manifest(manifest: dict) -> bytes:
 def _manifest(reader):
     vehicle = reader.text()
     flags, motors, params, dropped = reader.get("BBBI")
-    if flags & ~3 or motors > 24 or params > 24 or not vehicle:
+    if flags & ~7 or motors > 24 or params > 24 or not vehicle:
         raise ProtocolError("Invalid manifest descriptor counts or flags")
+    all_motors = (1 << motors) - 1
+    if flags & 4:
+        role_idx, cap_stream_mask, sub_stream_mask, sub_motor_mask = reader.get("BHHI")
+        if role_idx >= len(BOARD_ROLES):
+            raise ProtocolError("Invalid board role")
+        board_role = BOARD_ROLES[role_idx]
+        sub_stream_mask &= cap_stream_mask
+        sub_motor_mask &= all_motors
+    else:
+        board_role = "FULL"
+        cap_stream_mask = int(Stream.HEALTH | Stream.LOGS |
+                              (Stream.MOTORS if motors else 0) |
+                              (Stream.REFEREE if (flags & 1) else 0))
+        sub_stream_mask = cap_stream_mask
+        sub_motor_mask = all_motors
     sweep = None
     if flags & 2:
         lo, hi, limit = reader.get("3f")
@@ -219,8 +281,14 @@ def _manifest(reader):
             raise ProtocolError("Duplicate or empty descriptor")
     if any(not motor["group"] for motor in motor_list):
         raise ProtocolError("Empty motor group")
-    return dict(vehicle=vehicle, has_referee=bool(flags & 1), sweep=sweep,
-                boot_dropped_frames=dropped, motors=motor_list, params=param_list)
+    manifest = dict(vehicle=vehicle, has_referee=bool(flags & 1), sweep=sweep,
+                    boot_dropped_frames=dropped, motors=motor_list, params=param_list)
+    if flags & 4:
+        manifest.update(board_role=board_role,
+                        cap_stream_mask=cap_stream_mask,
+                        sub_stream_mask=sub_stream_mask,
+                        sub_motor_mask=sub_motor_mask)
+    return manifest
 
 
 def decode_payload(frame: Frame):
@@ -233,7 +301,8 @@ def decode_payload(frame: Frame):
             level, = reader.get("B")
             result = dict(level=LEVELS[level], tag=reader.text(), message=reader.text(255))
         elif msg == Msg.MOTOR_BATCH:
-            count, = reader.get("B")
+            flags, = reader.get("B")
+            count = flags & 0x7f
             if count > 24:
                 raise ProtocolError("Too many motors")
             result = []
@@ -243,8 +312,25 @@ def decode_payload(frame: Frame):
                     raise ProtocolError("Invalid motor id or online state")
                 result.append(dict(zip(MOTOR_FIELDS, values, strict=True),
                                    id=key, online=bool(online), fault_code=fault))
+                if flags & 0x80:
+                    source, target, feedback = reader.get("Bff")
+                    if source > 3 or not isfinite(target) or not isfinite(feedback):
+                        raise ProtocolError("Invalid angle pair")
+                    result[-1].update(angle_source=source, feedback_rad=feedback,
+                                      target_rad=target if source and online else None)
         elif msg == Msg.REFEREE:
             result = dict(zip(REFEREE_FIELDS, reader.get("?HH4f"), strict=True))
+        elif msg == Msg.SHOOTER:
+            vals = reader.get("????BBBBHHI6f")
+            floats = vals[11:]
+            if not all(map(isfinite, floats)):
+                raise ProtocolError("Nonfinite shooter telemetry")
+            result = dict(zip(SHOOTER_FIELDS, vals[:7] + vals[8:], strict=True))
+        elif msg == Msg.SUPCAP:
+            vals = reader.get("????BB6f")
+            if not all(map(isfinite, vals[6:])):
+                raise ProtocolError("Nonfinite supcap telemetry")
+            result = dict(zip(SUPCAP_FIELDS, vals, strict=True))
         elif msg == Msg.HEALTH:
             result = dict(zip(HEALTH_FIELDS, reader.get("fI"), strict=True))
         elif msg == Msg.PARAM_SNAPSHOT:

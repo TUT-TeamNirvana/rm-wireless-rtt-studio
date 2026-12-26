@@ -50,6 +50,10 @@ void rm_rtt_early_init(rm_rtt_t *c, uint16_t id, rm_rtt_io_t io)
     memset(c, 0, sizeof(*c));
     c->boot_id = id;
     c->io = io;
+    c->board_role = (uint8_t)RM_RTT_BOARD_FULL;
+    c->cap_stream_mask = RM_RTT_STREAM_HEALTH | RM_RTT_STREAM_LOGS;
+    c->sub_stream_mask = RM_RTT_STREAM_ALL;
+    c->sub_motor_mask = 0x00FFFFFFu;
     memcpy(c->vehicle, "RoboMaster", sizeof("RoboMaster"));
 }
 
@@ -58,10 +62,17 @@ int rm_rtt_set_vehicle(rm_rtt_t *c, const char *name)
     return !c->requested && copy_text(c->vehicle, name, 0);
 }
 
-/* Reserve space for the maximum vehicle name and the sweep descriptor. */
+int rm_rtt_set_board_role(rm_rtt_t *c, rm_rtt_board_role_t role)
+{
+    if (c->requested || (unsigned)role > RM_RTT_BOARD_FULL) return 0;
+    c->board_role = (uint8_t)role;
+    return 1;
+}
+
+/* Reserve space for the maximum vehicle name, ext caps header, and sweep descriptor. */
 static size_t manifest_size(const rm_rtt_t *c)
 {
-    size_t i, n = 52u;
+    size_t i, n = 61u;
     for (i = 0; i < c->motor_count; ++i)
         n += 5u + strlen(c->motors[i].name) + strlen(c->motors[i].group);
     for (i = 0; i < c->param_count; ++i)
@@ -86,6 +97,7 @@ int rm_rtt_register_motor(rm_rtt_t *c, const char *name, const char *group,
     d.model = (uint8_t)model;
     d.bus_id = bus_id;
     c->motors[c->motor_count] = d;
+    c->cap_stream_mask |= RM_RTT_STREAM_MOTORS;
     return c->motor_count++;
 }
 
@@ -93,6 +105,23 @@ int rm_rtt_register_referee(rm_rtt_t *c, const rm_rtt_referee_sample_t *sample)
 {
     if (c->requested || !sample || c->referee) return -1;
     c->referee = sample;
+    c->cap_stream_mask |= RM_RTT_STREAM_REFEREE;
+    return 0;
+}
+
+int rm_rtt_register_shooter(rm_rtt_t *c, const rm_rtt_shooter_sample_t *sample)
+{
+    if (c->requested || !sample || c->shooter) return -1;
+    c->shooter = sample;
+    c->cap_stream_mask |= RM_RTT_STREAM_SHOOTER;
+    return 0;
+}
+
+int rm_rtt_register_supcap(rm_rtt_t *c, const rm_rtt_supcap_sample_t *sample)
+{
+    if (c->requested || !sample || c->supcap) return -1;
+    c->supcap = sample;
+    c->cap_stream_mask |= RM_RTT_STREAM_SUPCAP;
     return 0;
 }
 
@@ -133,15 +162,32 @@ int rm_rtt_bind_sweep_axis(rm_rtt_t *c, const float *angle, float lo, float hi,
     return 0;
 }
 
+static uint32_t valid_motor_mask(const rm_rtt_t *c)
+{
+    return c->motor_count >= 32u ? 0xFFFFFFFFu : ((1u << c->motor_count) - 1u);
+}
+
 static void manifest(rm_rtt_t *c, uint32_t now)
 {
     uint8_t *start = c->outgoing.payload, *p = text(start, c->vehicle, RM_RTT_TEXT_MAX);
     size_t i;
-    *p++ = (uint8_t)(c->referee != NULL) | (uint8_t)((c->torque_hook != NULL) << 1);
+    uint16_t caps = c->cap_stream_mask;
+    uint32_t motor_mask;
+    if (c->angles && c->motor_count) caps |= RM_RTT_STREAM_ANGLES;
+    c->cap_stream_mask = caps;
+    c->sub_stream_mask &= caps;
+    motor_mask = c->sub_motor_mask & valid_motor_mask(c);
+    c->sub_motor_mask = motor_mask;
+    *p++ = (uint8_t)(c->referee != NULL) | (uint8_t)((c->torque_hook != NULL) << 1) | 0x04u;
     *p++ = c->motor_count;
     *p++ = c->param_count;
     rm_rtt_put_u32(p, c->boot.dropped_count);
     p += 4;
+    *p++ = c->board_role;
+    rm_rtt_put_u16(p, caps);
+    rm_rtt_put_u16(p + 2, c->sub_stream_mask);
+    rm_rtt_put_u32(p + 4, motor_mask);
+    p += 8;
     if (c->torque_hook) {
         const float values[] = {c->theta_min, c->theta_max, c->torque_limit_nm};
         p = floats(p, values, 3);
@@ -182,6 +228,7 @@ void rm_rtt_log(rm_rtt_t *c, uint32_t now, rm_rtt_level_t level,
 {
     uint8_t *p = c->outgoing.payload;
     if (!tag || !message || (unsigned)level > RM_RTT_ERROR) return;
+    if (c->announced && !(c->sub_stream_mask & RM_RTT_STREAM_LOGS)) return;
     *p++ = (uint8_t)level;
     p = text(p, tag, RM_RTT_TEXT_MAX);
     p = text(p, message, 255u);
@@ -192,18 +239,41 @@ void rm_rtt_publish_telemetry(rm_rtt_t *c, uint32_t now, const rm_rtt_health_sam
 {
     uint8_t *start = c->outgoing.payload, *p = start;
     size_t i;
-    *p++ = c->motor_count;
-    for (i = 0; i < c->motor_count; ++i) {
-        const rm_rtt_motor_sample_t *m = c->motors[i].sample;
-        const float values[] = {m->theta_rad, m->omega_rad_s, m->tau_desired_nm,
-                                m->tau_actual_nm, m->temp_c};
-        *p++ = (uint8_t)i;
-        *p++ = !!m->online;
-        rm_rtt_put_u32(p, m->fault_code);
-        p = floats(p + 4, values, 5);
+    if ((c->sub_stream_mask & RM_RTT_STREAM_MOTORS) && c->motor_count) {
+        const int send_angles = (c->angles != NULL) && ((c->sub_stream_mask & RM_RTT_STREAM_ANGLES) != 0u);
+        uint8_t selected = 0;
+        p = start + 1;
+        for (i = 0; i < c->motor_count; ++i) {
+            const rm_rtt_motor_sample_t *m;
+            float values[5];
+            if (!(c->sub_motor_mask & (1u << i))) continue;
+            m = c->motors[i].sample;
+            values[0] = m->theta_rad;
+            values[1] = m->omega_rad_s;
+            values[2] = m->tau_desired_nm;
+            values[3] = m->tau_actual_nm;
+            values[4] = m->temp_c;
+            *p++ = (uint8_t)i;
+            *p++ = !!m->online;
+            rm_rtt_put_u32(p, m->fault_code);
+            p = floats(p + 4, values, 5);
+            if (send_angles) {
+                const rm_rtt_angle_t *a = &c->angles[i];
+                const int valid = m->online && a->source > RM_ANGLE_INACTIVE &&
+                    a->source <= RM_ANGLE_WORLD && isfinite(a->target_rad) && isfinite(a->feedback_rad);
+                *p++ = valid ? (uint8_t)a->source : 0u;
+                rm_rtt_put_f32(p, valid ? a->target_rad : 0.0f);
+                rm_rtt_put_f32(p + 4, valid ? a->feedback_rad : m->theta_rad);
+                p += 8;
+            }
+            ++selected;
+        }
+        if (selected) {
+            start[0] = (uint8_t)(selected | (send_angles ? 0x80u : 0u));
+            emit(c, MSG_MOTOR_BATCH, now, (size_t)(p - start));
+        }
     }
-    emit(c, MSG_MOTOR_BATCH, now, (size_t)(p - start));
-    if (c->referee) {
+    if (c->referee && (c->sub_stream_mask & RM_RTT_STREAM_REFEREE)) {
         const rm_rtt_referee_sample_t *r = c->referee;
         const float values[] = {r->power_w, r->power_limit_w, r->buffer_j, r->heat};
         start[0] = !!r->online;
@@ -212,7 +282,43 @@ void rm_rtt_publish_telemetry(rm_rtt_t *c, uint32_t now, const rm_rtt_health_sam
         floats(start + 5, values, 4);
         emit(c, MSG_REFEREE, now, 21);
     }
-    if (h) {
+    if (c->shooter && (c->sub_stream_mask & RM_RTT_STREAM_SHOOTER)) {
+        const rm_rtt_shooter_sample_t *s = c->shooter;
+        const float values[] = {
+            s->fric_left_ref, s->fric_left_fdb,
+            s->fric_right_ref, s->fric_right_fdb,
+            s->trigger_speed, s->trigger_current
+        };
+        start[0] = !!s->enabled;
+        start[1] = !!s->armed;
+        start[2] = !!s->fric_at_speed;
+        start[3] = !!s->heat_allowed;
+        start[4] = s->mode;
+        start[5] = s->jam_state;
+        start[6] = s->fault;
+        start[7] = 0u;
+        rm_rtt_put_u16(start + 8, s->heat);
+        rm_rtt_put_u16(start + 10, s->heat_limit);
+        rm_rtt_put_u32(start + 12, s->jam_count);
+        floats(start + 16, values, 6);
+        emit(c, MSG_SHOOTER, now, 40);
+    }
+    if (c->supcap && (c->sub_stream_mask & RM_RTT_STREAM_SUPCAP)) {
+        const rm_rtt_supcap_sample_t *sc = c->supcap;
+        const float values[] = {
+            sc->cap_energy_pct, sc->chassis_power_w, sc->power_limit_w,
+            sc->referee_limit_w, sc->final_limit_w, sc->energy_buffer_j
+        };
+        start[0] = !!sc->online;
+        start[1] = !!sc->output_disabled;
+        start[2] = !!sc->using_cap;
+        start[3] = !!sc->boost_enabled;
+        start[4] = sc->state;
+        start[5] = sc->status_flags;
+        floats(start + 6, values, 6);
+        emit(c, MSG_SUPCAP, now, 30);
+    }
+    if (h && (c->sub_stream_mask & RM_RTT_STREAM_HEALTH)) {
         rm_rtt_put_f32(start, h->cpu_pct);
         rm_rtt_put_u32(start + 4, h->can_error_count);
         emit(c, MSG_HEALTH, now, 8);
@@ -364,6 +470,13 @@ static void command(rm_rtt_t *c, uint32_t now)
     case MSG_CMD_SWEEP_STOP:
         if (!f->payload_len) {
             if (c->sweep_active) end_sweep(c, now, RM_RTT_ABORTED, NULL);
+            status = RM_RTT_OK;
+        }
+        break;
+    case MSG_CMD_SET_SUBSCRIPTION:
+        if (f->payload_len == 6) {
+            c->sub_stream_mask = rm_rtt_get_u16(f->payload) & c->cap_stream_mask;
+            c->sub_motor_mask = rm_rtt_get_u32(f->payload + 2) & valid_motor_mask(c);
             status = RM_RTT_OK;
         }
         break;
