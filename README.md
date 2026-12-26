@@ -1,20 +1,38 @@
-# RoboMaster 无线 RTT 监控与独立整定
+# RoboMaster 无线 RTT 通用监控框架
 
-比赛工程在根目录。固件只输出日志、遥测和参数快照，下行仅接受注册表请求和遥测订阅。编译比赛固件时只链接 `rm_rtt`。无需安装 SIL，也没有切换为整定模式的命令或编译开关。
+**在自己的电控工程里打开 AI 编程助手，让它阅读 [AI_DEPLOY.md](AI_DEPLOY.md)，就可以开始接入。** 你可以继续使用原有的 C/C++ 工程、控制算法和任务调度。框架提供通用 C99 SDK 和 Qt 上位机，AI 负责把你项目里的电机反馈、传感器数据和日志接到 SDK。
 
-[整定工程](tuning/README.md) 在 `tuning/`。在线改 RAM 和扫频需要单独构建的整定固件及专用客户端。离线 SIL 窗口只读文件。两套程序沿用同一 SQLite 格式，AI 通过只读 MCP 查询历史和当前数据。访问同一探针时先关闭另一个采集程序。
+## 把这段话发给 AI
 
-> **给其他 AI Agent 的部署与自动接入说明**：直接阅读 [AI_DEPLOY.md](AI_DEPLOY.md)（最新一键部署、板型声明、按需订阅、发射/超电遥测、日志桥接、独立 EXE 打包与 MCP 排错全流程）及 [AGENTS.md](AGENTS.md)。
+在能读写你工程的 Codex、Claude Code 或 Cursor 中粘贴下面的指令。如果助手无法访问 GitHub，直接把 [部署文档](AI_DEPLOY.md) 作为附件发给它。
 
-## 快速开始
+```text
+请阅读 https://github.com/TUT-TeamNirvana/rm-wireless-rtt-studio/blob/main/AI_DEPLOY.md
+按文档把只读 RTT 监控接入当前电控工程。先检查构建方式、任务调度、日志出口和真实数据来源，
+保留原有控制逻辑和安全保护，完成板端适配、上位机配置、编译和测试。
+交付修改清单、启动命令、验证结果和回退方法。未经授权不要烧录、驱动电机或推送代码。
+```
 
-在仓库根目录打开 PowerShell。需要 Git、uv、Python 3.12、CMake、MinGW-w64 的 gcc、mingw32-make。Python 工程支持 3.11 及以上。新克隆时用 `git clone --recurse-submodules https://github.com/TUT-TeamNirvana/rm-wireless-rtt-studio.git`，已有子模块且状态正确时无需更新。
+## 接入后能做什么
+
+- **看实时数据**。固件上报板型、电机和可用模块，Qt 自动生成对应的监控界面。按需订阅波形、裁判系统、发射机构和超级电容数据。
+- **回放一次测试**。填写一条备注即可录制，之后可以回看故障前后的波形、查询日志或导出 CSV。
+- **让 AI 排查问题**。通过只读 MCP 按备注查找录制，对照当前和历史数据分析异常。MCP 无法向设备发送控制命令。
+
+适配时，AI 会从目标工程核对数据单位、RTT 通道、内存和工具链。接入需要可用的双向通信链路。缺少板卡时可以先编译和模拟验证，实车数据与控制周期仍需上板确认。
+
+### 比赛监控与在线整定分开部署
+
+默认只接入根目录的 `rm_rtt`。比赛固件下行只接受注册表查询和遥测订阅，参数只读，无需安装 SIL。需要在线修改 RAM 参数或扫频时，单独构建[整定工程](tuning/README.md)的固件和客户端。离线 SIL 窗口只读文件。
+
+## 先在电脑上预览监控界面
+
+没有开发板也可以使用模拟数据。以下命令在 Windows PowerShell 中执行，需要 Git、uv 和 Python 3.11 或更新版本。已有仓库时直接进入仓库根目录，从 `uv sync` 开始。
 
 ```powershell
-Set-Location D:\Project\rm-wireless-rtt-studio
-$env:CMAKE_GENERATOR="MinGW Makefiles"
-$env:PYTHONDONTWRITEBYTECODE="1"
-uv sync --extra dev
+git clone https://github.com/TUT-TeamNirvana/rm-wireless-rtt-studio.git
+Set-Location rm-wireless-rtt-studio
+uv sync
 uv run rm-wireless-rtt-studio qt --transport sim --profile infantry
 ```
 
@@ -36,6 +54,7 @@ uv run rm-wireless-rtt-studio qt --transport sim --profile infantry
 
 ```sh
 uv sync --extra dev
+git submodule update --init --recursive -- submodules/rm-gimbal-sil
 uv run --project tuning rm-gimbal-sil-qt
 ```
 
@@ -52,7 +71,7 @@ uv run --project tuning rm-gimbal-sil-qt
 4. SQLite 用 WAL 让写入和只读查询同时进行。默认库为 `build/workbench.sqlite3`，相对路径以 TOML 所在目录解析。boot_sessions 保存注册表，rtt_logs 保存日志，system_events 记录上电、缺帧、上下线、故障和看门狗，telemetry_snapshots 保存电机、裁判和健康数据。recordings 保存录制备注和边界，parameter_history 保存参数状态，sweeps 和 sweep_samples 保存扫频状态、结果和原始采样。旧库由新版 Qt 首次打开时增量建表，历史上没有写入的参数和扫频样本无法补回。
 5. `src/app` 的 Qt 主线程负责交互，不加载整定控件或算法。MCP 是另一个只读进程。Hatchling 将 src 映射为 rm_rtt_workbench，可编辑安装用构建钩子映射包名。不要将 src 放进 PYTHONPATH。
 
-## 电控端三步接入
+## 手动接入电控端（可选）
 
 将 mcu_sdk/src 下四个 .c 作为 C99 编译，加入 mcu_sdk/include，按需链接数学库。C++ 工程从 rm_rtt_link.h 调用。所有对象使用静态或足够长的生命周期，同一上下文交给一个控制循环串行操作。示例可按顺序放入同一源文件。示例范围只用于展示接口，接入前要按实际关节和控制器标定。
 

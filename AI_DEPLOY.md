@@ -1,165 +1,134 @@
-# AI_DEPLOY.md — `rm-wireless-rtt-studio` AI Agent 一键部署、接入与 MCP 联调手册
+# 把无线 RTT 接入现有机器人固件
 
-本文件面向接手或部署 `rm-wireless-rtt-studio` 的 AI Coding Agent（Antigravity / Codex / Claude Code / Cursor），提供**零踩坑**的端到端部署、固件接入、EXE 打包与只读 MCP 联调标准操作步骤。
+把这份文件交给能读写目标工程的 AI。打开目标固件仓库后，直接发下面这句话。
 
----
+> 按 AI_DEPLOY.md 把只读 RTT 监控接入当前固件，沿用本项目的构建、日志和调度方式。自行查找真实数据来源，完成适配、编译和测试，交付可运行命令、修改清单和回退方法。没有明确授权不要烧录、驱动电机或推送代码。
 
-## 1. 核心特性与协议能力（v1 扩展）
+## 给执行 AI 的任务
 
-- **板型声明（`rm_rtt_board_role_t`）**：MCU 握手（`MSG_MANIFEST` `flags.bit2`）声明 `GIMBAL`（云台板）/ `CHASSIS`（底盘板）/ `FULL`（全车板），上位机自动隐藏无关页签与面板，零滚动一屏全览。
-- **单电机 + 数据流级按需订阅（`MSG_CMD_SET_SUBSCRIPTION = 0x87`）**：上位机取消勾选任意单个电机或消息流（`MOTORS / ANGLES / SHOOTER / SUPCAP / REFEREE / HEALTH / LOGS`）后，**MCU 端真实跳过打包与发送（0 字节）**，显著降低无线 DAPLink RTT 带宽占用、防止断流。
-- **发射机构与超级电容专属遥测**：
-  - `MSG_SHOOTER = 9`（40 B）：左右摩擦轮目标/实测转速、到速标志、拨弹速度/电流、卡弹状态（正常/退弹/稳定等待/故障）与累计次数、热量/上限、单连发模式、使能/开火许可。
-  - `MSG_SUPCAP = 10`（30 B）：超电在线/DCDC/Boost/状态机/故障位、剩余电量%、底盘实测功率、裁判上限、动态功率上限、缓冲能量。
-- **统一运行日志桥接**：固件 `LOGINFO / LOGWARNING / LOGERROR` 经 CCMRAM 环形队列桥接到 `rm_rtt_log()`，前端「运行日志」页按 `[tag]` 彩色逐行展示，AI 可通过 MCP `query_rtt_logs` 直接检索。
-- **零后台一键 EXE**：`OpenOcdTransport` 支持 `auto_launch = true`（Windows 下无黑窗拉起 OpenOCD、复用已有 9090、关闭窗口自动释放探针）。
+**输入**是用户的固件仓库和这份文件。框架源码取自 [TUT-TeamNirvana/rm-wireless-rtt-studio](https://github.com/TUT-TeamNirvana/rm-wireless-rtt-studio)，本文核对版本为 `1c6baa9`。优先使用用户指定的版本或已有检出，记录实际提交。若只有这份文件，在目标工程外的工作区获取框架，避免嵌套仓库。只读监控无需 SIL 子模块。
 
----
+**输出**是目标工程内最小的板级适配代码、原构建系统可编译的固件、与探针匹配的上位机配置，以及接入验证结果。保留用户原有的入口、控制频率、任务优先级、控制算法、保护和日志出口。上位机、数据库、MCP、Python 和整定工程都留在电脑侧或独立工程。
 
-## 2. 一键环境部署与全量自检（Windows PowerShell）
+**启动顺序**为板端初始化可用的时钟与通信 → 注册真实数据来源 → 单一执行上下文轮询、转发日志并发布快照。电脑端启动探针服务 → Qt 采集入库 → 按需启动只读 MCP。电脑离线时机器人仍按原流程运行。
 
-> 注意：**不要**把 `src/` 加入 `PYTHONPATH`（会遮蔽 Python 标准库 `io`）；**禁止修改**只读子模块 `submodules/rm-gimbal-sil`。
+## 1. 先读目标工程，再做适配
 
-```powershell
-# 1. 拉取仓库（整定需要 --recurse-submodules）
-git clone --recurse-submodules https://github.com/TUT-TeamNirvana/rm-wireless-rtt-studio.git
-Set-Location rm-wireless-rtt-studio
+先读目标仓库的开发约束、构建脚本和当前差异。记录原有改动，按原命令构建一次作为基线。不要替用户清理工作区。沿实际调用链核实下表，给出文件、函数和字段。能从代码确定的信息直接使用。多个目标无法区分、单位不明或通道冲突时，只询问影响接入的缺项。
 
-# 2. 编译并运行 MCU SDK 严格 ISO C99 单元测试
-$env:CMAKE_GENERATOR = "MinGW Makefiles"
-cmake -S . -B build -G "MinGW Makefiles" -DBUILD_TESTING=ON `
-  -DCMAKE_C_STANDARD=99 -DCMAKE_C_STANDARD_REQUIRED=ON -DCMAKE_C_EXTENSIONS=OFF
+| 要找什么 | 如何决定接入点 |
+|---|---|
+| 实际编译目标、芯片、工具链、链接脚本 | 从构建目标追到入口和周期任务，确认 RAM、栈余量及探针可访问区域。多板分别做映射，不能把另一块板的反馈当成本板实测。 |
+| 时钟、启动编号、调度 | 找单调毫秒时钟和已有启动计数。每次上电尽量使用不同的 16 位编号。裸机复用周期调度，RTOS 复用可串行执行的低优先级任务。不要在中断或控制计算里格式化日志、阻塞收发。 |
+| 通信实现和通道占用 | 查 SEGGER 源码、控制块、上下行通道数、printf 和探针配置。核实同一通道双向可用，二进制流与文本分开。不要假定通道 0 或 1 空闲。 |
+| 电机、裁判、发射、超电、健康和参数 | 追到真正更新数据的位置。逐项记录原字段、原单位、比例、方向、坐标系、时间戳、离线判据和对应 SDK 字段。只注册能提供可靠数据的模块。 |
+| 日志来源 | 查现有日志回调、队列、标签和级别。优先增加旁路输出，保留原日志出口。没有日志框架时先接入启动和已有故障事件。 |
+
+先做最小闭环。以一条启动日志和一个来源明确的模块验证通信，再扩展到其他模块。如果只能取得日志，先交付日志接入并说明缺失的遥测来源。不要用演示车、假反馈或零值填补未知数据。
+
+## 2. 让原工程编译 SDK
+
+沿用目标项目现有第三方库管理方式。可引用固定版本的 SDK，或按项目惯例复制下列文件并保留来源及许可。无需改变目标仓库目录布局。不要复制框架的顶层构建文件覆盖原工程。
+
+```text
+mcu_sdk/
+  include/rm_rtt_link.h
+  include/rm_rtt_protocol.h
+  src/core/rm_rtt_internal.h
+  src/core/rm_rtt_core.c
+  src/core/rm_rtt_frame.c
+  src/io/rm_rtt_bootbuf.c
+  src/io/rm_rtt_segger_io.c
+```
+
+- CMake 将四个 C 文件加入实际固件 target 的 `target_sources`，将 `mcu_sdk/include` 加入其头文件路径。Makefile 加入对应源码列表和 include 参数。Keil、IAR 加入当前使用的工程目标。自动生成工程优先使用保留区或外部构建扩展。确认重新生成后接入仍在。
+- SDK 用 C99 编译。C++ 应用直接包含 `rm_rtt_link.h`，不要把 SDK 当 C++ 编译。硬件、OS、项目类型和单位转换仅在目标工程的适配代码中出现。
+- 使用 SEGGER 时，给编译 `rm_rtt_segger_io.c` 的目标定义 `RM_RTT_USE_SEGGER`，链接已有的 SEGGER RTT 实现且仅链接一次。缺少此宏时 `rm_rtt_segger_io()` 的读写回调为空，即使编译成功也无法收发。
+- 在板端按已有初始化流程配置独占二进制通道，检查配置返回值。可从上行 4096 B、下行 512 B 开始评估，上行使用 `SEGGER_RTT_MODE_NO_BLOCK_SKIP`。控制块和缓冲区放在探针可访问且缓存一致的 RAM。按链接映射和实际芯片验证，不能照搬特定芯片的地址或段名。
+- 已有其他双向字节流时，可实现 `rm_rtt_io_t`。读回调非阻塞，最多返回请求字节数。写回调只允许整帧写入成功或返回 0。电脑端也要提供匹配的透明双向字节流或适配 `RttTransport`。只有单向日志、没有可用传输或 RAM 不足时，明确报告限制。
+
+## 3. 接入现有生命周期
+
+下面是最小的纯 C 适配示例。它接受已初始化的通信接口和真实快照，不依赖特定 HAL、任务名或电机驱动。将函数放入目标工程已有的适配层，按实际板型、名称和数据来源调用。没有电机时省去对应注册和采样。
+
+```c
+#include "rm_rtt_link.h"
+
+static rm_rtt_t studio;
+static rm_rtt_motor_sample_t motor_snapshot;
+static uint32_t last_publish_ms;
+
+int studio_begin(rm_rtt_io_t io, uint16_t boot_id, uint32_t now_ms,
+                 const char *vehicle, rm_rtt_board_role_t role,
+                 const char *motor_name, const char *group,
+                 rm_rtt_motor_type_t model, uint16_t bus_id)
+{
+    if (!io.read || !io.write) return -1;
+    rm_rtt_early_init(&studio, boot_id, io);
+    if (!rm_rtt_set_vehicle(&studio, vehicle) ||
+        !rm_rtt_set_board_role(&studio, role)) return -1;
+    if (rm_rtt_register_motor(&studio, motor_name, group, model,
+                              bus_id, &motor_snapshot) < 0) return -1;
+    last_publish_ms = now_ms;
+    rm_rtt_log(&studio, now_ms, RM_RTT_INFO, "boot", "RTT ready");
+    return 0;
+}
+
+void studio_service(uint32_t now_ms, const rm_rtt_motor_sample_t *sample)
+{
+    rm_rtt_poll(&studio, now_ms);
+    if (!studio.announced || !sample) return;
+    if ((uint32_t)(now_ms - last_publish_ms) < 20u) return;
+    last_publish_ms = now_ms;
+    motor_snapshot = *sample;
+    rm_rtt_publish_telemetry(&studio, now_ms, NULL);
+}
+```
+
+1. SEGGER 适配器用长期有效的 `rm_rtt_segger_io_t` 保存已核实的通道号，将 `rm_rtt_segger_io(&adapter)` 传入初始化函数。初始化失败时通过原日志报告，停止该监控实例，不能用半初始化的上下文继续。SDK 只能记录初始化后的事件。
+2. 在首次轮询前完成所有注册。车辆和板型设置返回非零表示成功。电机注册返回从 0 开始的索引，负值才是失败。其他注册也检查负值。所有被 SDK 保存的指针都必须长期有效。最多 24 个电机、24 个参数，文本每项最多 31 个 UTF-8 字节，整个清单不超过 2048 字节。
+3. 用项目已有的同步方式复制同一时刻的快照，退出临界区后再交给服务函数。多电机按实际数量分配稳定数组，逐项注册，发布前更新全部已注册项。角度用 rad，角速度用 rad/s，力矩用 N·m，温度用 °C。区分电机轴与输出轴、限幅前期望力矩与实际反馈。电流换算力矩必须有可靠标定。拒绝 NaN、Inf 和过期样本，掉线时更新在线标志，不能继续展示旧数据为在线。
+4. 按实际能力接入 `rm_rtt_register_referee`、`rm_rtt_register_shooter`、`rm_rtt_register_supcap`。角度对比数组 `studio.angles` 与电机注册顺序和数量一致，无目标项用 `RM_ANGLE_INACTIVE`。健康数据有效时作为发布函数第三个参数传入。只读参数用 `rm_rtt_register_param_f32`，握手时回传快照。
+5. 让一个执行上下文独占 SDK。其他任务通过已有队列投递日志，保留产生时间、级别、标签和消息。由该上下文限量出队并调用 `rm_rtt_log`。队列满时统计丢弃，不能拖慢控制。断开时仍须轮询，以便重新握手。比赛端不发送控制心跳，不用心跳作为发布条件。
+6. 比赛目标的下行只接受清单查询和遥测订阅。严禁引入 `tuning/`、写参、参数复位、扫频、力矩回调或切换模式的分支。仅当用户明确要求在线整定时，另建独立固件目标和客户端，遵循框架的 [整定说明](https://github.com/TUT-TeamNirvana/rm-wireless-rtt-studio/blob/1c6baa9/tuning/README.md)。
+
+## 4. 配置电脑端
+
+在框架仓库根目录运行。需要 Python 3.11 或更新版本、uv、CMake 和可用的 C 编译器。不要将 `src` 加入 PYTHONPATH。下面的模拟命令只验证界面。
+
+```sh
+cmake -S . -B build -DBUILD_TESTING=ON
 cmake --build build
 ctest --test-dir build --output-on-failure --no-tests=error
-
-# 3. 安装 Python 依赖并运行全部无头自动化测试
-$env:PYTHONDONTWRITEBYTECODE = "1"
 uv sync --extra dev
-$env:QT_QPA_PLATFORM = "offscreen"
-uv run pytest -q test
-
-# 4. 启动本地桌面仿真预览（支持 infantry / gimbal / chassis / joint）
-Remove-Item Env:QT_QPA_PLATFORM -ErrorAction SilentlyContinue
-uv run rm-wireless-rtt-studio qt --transport sim --profile gimbal
+uv run --extra dev pytest -q test
+uv run rm-wireless-rtt-studio qt --transport sim --profile infantry
 ```
 
----
+无显示环境运行 pytest 前设置 `QT_QPA_PLATFORM=offscreen`，桌面预览前清除。根据 `config/default_workbench.toml` 生成目标专用配置，不覆盖用户配置。下方命令以 `config/board.toml` 为生成后的文件名，实际执行时替换为真实路径。
 
-## 3. 将 `mcu_sdk/` 接入任意 STM32 RM 固件（5 步标准流程）
+- OpenOCD 核对接口、目标芯片配置、控制块地址、搜索范围、通道、端口和服务归属。默认 `auto_launch=false` 需要已有服务。先用 `openocd-command` 检查生成命令。J-Link 使用已配置相同通道的双向 TCP 服务，选择 `--transport jlink`。不要抢占正在调试的探针。
+- 每块板、模拟和实车使用可区分的数据库路径。同一块板的 Qt 与 MCP 指向同一个文件。`storage.db_path` 相对于 TOML 所在目录解析。首次运行先启动 Qt 建表。MCP 使用本地只读数据库，不持有设备发送句柄。
 
-### Step 1：加入构建系统
-在 `CMakeLists.txt`（或 Makefile / Keil）中加入：
-- 头文件目录：`mcu_sdk/include` 与项目原有 SEGGER RTT 头文件目录；
-- 宏定义：`RM_RTT_USE_SEGGER`；
-- 比赛固件仅接入以下 4 个纯 C99 源文件，保留同目录 rm_rtt_internal.h。整定工程单独构建，见 [tuning/README.md](tuning/README.md)：
-  - `mcu_sdk/src/core/rm_rtt_core.c`
-  - `mcu_sdk/src/core/rm_rtt_frame.c`
-  - `mcu_sdk/src/io/rm_rtt_bootbuf.c`
-  - `mcu_sdk/src/io/rm_rtt_segger_io.c`
-
-### Step 2：分配独占二进制通道并声明板型
-建议将 `rm_rtt_t` 和 FreeRTOS 栈放入 `.ccmram`（STM32F4），使用独占通道 1（上行 ≥ 4096 B，下行 ≥ 512 B，`SEGGER_RTT_MODE_NO_BLOCK_SKIP`）：
-
-```c
-static rm_rtt_t link_ctx __attribute__((section(".ccmram")));
-static char up[4096], down[512];
-static rm_rtt_segger_io_t adapter = {1};
-
-SEGGER_RTT_ConfigUpBuffer(1, "Studio", up, sizeof(up), SEGGER_RTT_MODE_NO_BLOCK_SKIP);
-SEGGER_RTT_ConfigDownBuffer(1, "Studio", down, sizeof(down), SEGGER_RTT_MODE_NO_BLOCK_SKIP);
-rm_rtt_early_init(&link_ctx, (uint16_t)(DWT->CYCCNT ^ SysTick->VAL), rm_rtt_segger_io(&adapter));
-rm_rtt_set_vehicle(&link_ctx, "Sentry Gimbal");
-rm_rtt_set_board_role(&link_ctx, RM_RTT_BOARD_GIMBAL); /* 或 RM_RTT_BOARD_CHASSIS / RM_RTT_BOARD_FULL */
+```sh
+uv run rm-wireless-rtt-studio openocd-command --config config/board.toml
+uv run rm-wireless-rtt-studio qt --transport openocd --config config/board.toml
 ```
 
-### Step 3：注册电机与专属模块
-- **云台板**：`rm_rtt_register_motor(...)` 注册云台三轴 + 摩擦轮/拨弹盘，并调用 `rm_rtt_register_shooter(&link_ctx, &shooter_sample)`。若附带角度对比数组 `link_ctx.angles = angles`，**数组长度必须与注册电机总数一致**（发射电机 `source = RM_ANGLE_INACTIVE`）。
-- **底盘板**：`rm_rtt_register_motor(...)` 注册四轮，调用 `rm_rtt_register_referee(&link_ctx, &referee)` 与 `rm_rtt_register_supcap(&link_ctx, &supcap_sample)`。
+若需要 AI 诊断，在另一个终端执行 `uv run rm-wireless-rtt-studio mcp --config config/board.toml`，按配置连接 HTTP 服务，默认地址为 `http://127.0.0.1:8765/mcp`。使用 stdio 时由客户端启动进程，按其配置格式填写框架虚拟环境中可执行文件的绝对路径，参数为 `mcp --config 配置文件绝对路径 --mcp-transport stdio`。不要把机器专用路径提交到共享仓库。
 
-### Step 4：线程安全桥接 `LOGINFO / LOGWARNING / LOGERROR`
-不要在业务任务直接调 `rm_rtt_log()`（`rm_rtt_t` 必须由单一任务串行操作）。推荐模式：
-- 在 `bsp_log.h` 中将 `LOGINFO/LOGWARNING/LOGERROR` 宏路由到 `StudioRttLogPush(level, fmt, ...)`；
-- `StudioRttLogPush()` 用 `vsnprintf` 格式化并提取行首 `[tag]`，短关中断写入 `.ccmram` 32 槽环形队列；
-- `StudioTask` 每 5 ms 先 `rm_rtt_poll(&link_ctx, now)`，再批量出队调 `rm_rtt_log()`（自动受上位机「运行日志」订阅开关控制）。
+## 5. 验收与交付
 
-### Step 5：20 ms 周期发布遥测
-```c
-if (link_ctx.announced && link_ctx.heartbeat_seen &&
-    now - link_ctx.last_heartbeat_ms <= RM_RTT_HEARTBEAT_TIMEOUT_MS &&
-    now - previous >= 20U) {
-    previous = now;
-    ReadBoard(); /* 填充采样并过滤 NaN/Inf */
-    rm_rtt_publish_telemetry(&link_ctx, now, NULL);
-}
-```
+| 层级 | 通过依据 |
+|---|---|
+| 框架 | CTest、pytest 通过。覆盖分包、粘包、错误帧和旧写参命令。模拟界面能显示数据。 |
+| 目标固件 | 用原工程命令重新编译并对比改前改后 RAM、Flash、栈预算。检查实际参与构建的源文件及链接映射，确认没有整定对象、写参或扫频符号。 |
+| 板端联调 | 仅在授权和硬件具备时执行。核对板型、启动日志、时间递增、真实反馈及单位、按需订阅、断开重连、重启分段。上位机关闭或上行满时，检查原控制周期和保护行为。禁止用运动指令验证只读性。 |
+| 记录与 AI | 填一个备注开始录制，停止后回放并导出 CSV。按备注查询，再按录制编号核对区间、样本和日志。对比两次实时读数，排除旧快照。 |
 
----
+交付时列出实际修改的文件和调用点、字段映射、SDK 提交、构建与启动命令、配置文件路径、已通过与未验证项。回退时只撤销这次增加的构建引用、适配调用和专用文件，保留用户原改动及数据库。没有板卡时交付编译和模拟证据，明确写出实车待验项。
 
-## 4. 一键打包带 RM 图标的独立 `RM-RTT-Studio.exe`
-
-因为 `pyproject.toml` 使用 Hatchling 将 `src/` 映射为 `rm_rtt_workbench`，用 PyInstaller 打包时需先将 `src/` 暂存到 `build/pyi-pkg/rm_rtt_workbench`：
-
-```powershell
-# 1. 安装打包依赖（仅开发机需要）
-uv pip install --python .venv/Scripts/python.exe pyinstaller pillow
-
-# 2. 暂存包目录与入口
-$root = (Get-Location).Path
-$pkg = Join-Path $root "build\pyi-pkg\rm_rtt_workbench"
-if (Test-Path $pkg) { Remove-Item -Recurse -Force $pkg }
-New-Item -ItemType Directory -Force -Path $pkg | Out-Null
-Copy-Item -Recurse -Force (Join-Path $root "src\*") $pkg
-Set-Content -Path (Join-Path $root "build\pyi_entry.py") -Encoding utf8 -Value @"
-from multiprocessing import freeze_support
-from rm_rtt_workbench.app.__main__ import main
-
-if __name__ == "__main__":
-    freeze_support()
-    raise SystemExit(main())
-"@
-
-# 3. 打包单文件无黑窗 EXE（自动内嵌 sentry_workbench.toml 与 RM 图标）
-& .venv/Scripts/pyinstaller.exe `
-  --noconfirm --clean --onefile --windowed `
-  --name "RM-RTT-Studio" `
-  --icon "$root\config\rm_studio.ico" `
-  --paths "$root\build\pyi-pkg" `
-  --add-data "$root\config\sentry_workbench.toml;config" `
-  --add-data "$root\config\default_workbench.toml;config" `
-  --add-data "$root\config\rm_studio.ico;config" `
-  --distpath "$root\dist" `
-  --workpath "$root\build\pyi-work" `
-  --specpath "$root\build\pyi-spec" `
-  --collect-submodules "rm_rtt_workbench" `
-  "$root\build\pyi_entry.py"
-```
-
-生成的 `dist/RM-RTT-Studio.exe` **直接双击即可自动无黑窗拉起 OpenOCD 连接实车**，关闭窗口自动释放探针；传参 `qt --transport sim --profile gimbal` 可进入离线仿真。
-
-> 如需更换探针序列号或 OpenOCD 路径，在 `RM-RTT-Studio.exe` 同级目录放置 `config/sentry_workbench.toml` 即可覆盖内置默认配置，无需重打包。
-
----
-
-## 5. 挂载只读 MCP 供 AI 实时诊断真车
-
-### Stdio 配置（推荐给 Antigravity / Claude Code / Codex / Cursor）
-
-```json
-{
-  "mcpServers": {
-    "rm-wireless-rtt-studio": {
-      "command": "D:/Project/mpc-world-yaw-control/tools/rm-wireless-rtt-studio/.venv/Scripts/rm-wireless-rtt-studio.exe",
-      "args": [
-        "mcp",
-        "--config", "D:/Project/mpc-world-yaw-control/tools/rm-wireless-rtt-studio/config/sentry_workbench.toml",
-        "--mcp-transport", "stdio"
-      ]
-    }
-  }
-}
-```
-
-### AI 标准排错调用链
+## 6. MCP 查询示例
 1. `list_boot_sessions(limit=5)` → 获取最新 `session_uid` 与 `last_mcu_ms`
 2. `get_vehicle_manifest(session_uid)` → 确认板型（`GIMBAL`/`CHASSIS`/`FULL`）、已注册电机与能力掩码
 3. `summarize_fault_timeline(session_uid)` → 快速定位 `BOOT` / `GAP_EVENT` / `SHOOTER_JAM` / `SUPCAP_FAULT` / `MOTOR_OFFLINE`
