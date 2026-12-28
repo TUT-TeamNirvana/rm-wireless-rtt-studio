@@ -330,6 +330,7 @@ class TuningWindow(QMainWindow):
         if self.capture is not None or self.tuning_busy:
             return
         self.capture = SweepCapture()
+        self.tuning.status.setToolTip("")
         self.capture_deadline = monotonic() + 22
         self.result = None
         self.tuning.metrics.setRowCount(0)
@@ -352,7 +353,8 @@ class TuningWindow(QMainWindow):
             return
         manifest = self.registry.manifest
         gains = {p["name"]: self.registry.params[p["id"]] for p in manifest["params"]}
-        future = self.pool.submit(identify_and_tune, self.capture, manifest["sweep"], current_gains=gains)
+        future = self.pool.submit(identify_and_tune, self.capture, manifest["sweep"],
+                                  current_gains=gains, delay_ms=None)
         generation, uid, seq = self.generation, self.session_uid, self.point.seq
         self.capture = self.capture_deadline = None
         self.tuning_busy = True
@@ -389,9 +391,14 @@ class TuningWindow(QMainWindow):
             self.result = result
             self.tuning.show_result(result)
             detail = result.identification
+            tones = detail["quality"]["coherence"]
+            self.tuning.status.setToolTip("命令力矩与 IMU 角度的相干度\n" + "\n".join(
+                f"{hz} Hz   {value:.3f}" for hz, value in tones.items()))
             self.tuning.status.setText(
                 f"整定完成 · {result.tuning.evaluations} 次 SIL 评估  |  "
-                f"辨识采用延迟 {detail['delay_ms']:.1f} ms  |  原始残差 {detail['residual_rms_nm']:.4f} N*m")
+                f"命令力矩等效模型 · 估计延迟 {detail['delay_ms']:.1f} ms  |  "
+                f"验证误差 {detail['quality']['validation_nrmse']:.1%}  |  "
+                f"原始残差 {detail['residual_rms_nm']:.4f} N*m")
         self._enable()
 
     def _apply(self):
