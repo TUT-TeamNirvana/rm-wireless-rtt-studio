@@ -123,3 +123,57 @@ def test_manual_record_then_replay_without_stopping_live_capture(window, qtbot, 
     assert window.tabs.currentWidget() == r and r.rid is None
     assert r.faults.currentData() == 0 and r.window[0] == 0
     assert not hasattr(window, "pending")
+
+
+def test_pid_snapshot_per_recording_and_readonly_replay(window, qtbot):
+    from rm_rtt_workbench.core.protocol import Msg
+    panel = window.timeline.snapshot
+    qtbot.waitUntil(lambda: "连接快照" in panel.summary.text())
+    assert "Demo_Kp  25" in panel.values.toPlainText()
+    assert panel.values.isReadOnly()
+    window.tabs.setCurrentWidget(window.timeline)
+    panel.expand.click()
+    assert panel.values.isVisible()
+    recordings = []
+    for value in (32.5, 11.25):
+        # The controller changes its own gain between runs, never via a downlink write.
+        window.transport._params["Demo_Kp"] = value
+        window.record.click()
+        rid = window.recording_id
+        recordings.append(rid)
+        qtbot.waitUntil(lambda: "录制开始" in panel.summary.text())
+        assert f"Demo_Kp  {value}" in panel.values.toPlainText()
+        window.record.click()
+        history = window.reader.get_parameter_history(recording_id=rid)
+        assert len(history) == 1 and history[0]["source"] == Msg.RECORDING_SNAPSHOT.name
+        rec = window.reader.get_recording(rid)
+        assert rec["recording_snapshot"]["params"]["1"] == value
+        assert rec["initial_parameters"]["params"]["1"] != value
+    window.tabs.setCurrentWidget(window.replay)
+    r = window.replay
+    r.reload(recordings[0])
+    assert r.snapshot.values.isReadOnly()
+    assert "Demo_Kp  32.5" in r.snapshot.values.toPlainText()
+    assert "录制开始" in r.snapshot.summary.text()
+    r.reload(session_uid=window.session_uid)
+    assert "Demo_Kp  11.25" in r.snapshot.values.toPlainText()
+
+
+def test_legacy_board_recording_keeps_previous_snapshot_separate(window, qtbot, monkeypatch):
+    panel = window.timeline.snapshot
+    qtbot.waitUntil(lambda: "连接快照" in panel.summary.text())
+    # A legacy board ignores the new read request.
+    original = window.transport._command
+    from rm_rtt_workbench.core.protocol import Msg
+    monkeypatch.setattr(window.transport, "_command",
+                        lambda f: None if f.msg_type == Msg.GET_PARAMS else original(f))
+    window.record.click()
+    rid = window.recording_id
+    window.snapshot_deadline = 0
+    window._refresh()
+    assert "尚未收到" in panel.summary.text()
+    qtbot.waitUntil(lambda: bool(window.reader.query_telemetry(recording_id=rid)))
+    window.record.click()
+    assert window.reader.get_recording(rid)["recording_snapshot"] is None
+    window.tabs.setCurrentWidget(window.replay)
+    assert "录制前参考" in window.replay.snapshot.summary.text()

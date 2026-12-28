@@ -28,6 +28,11 @@ class VirtualRobotTransport(RttTransport):
         self.seq = self.mcu_ms = self.boot_dropped = 0
         self.announced = False
 
+    def _parameter_descriptors(self):
+        self._params = {"Demo_Kp": 25., "Demo_Ki": 0.5, "Demo_Kd": 0.125}
+        return [dict(id=i, name=name, unit="", min=0., max=100., baseline=value)
+                for i, (name, value) in enumerate(self._params.items(), 1)]
+
     def _init_vehicle(self):
         if self.profile == "infantry":
             definitions = [(f"底盘 {i}", "底盘", "M3508", i) for i in range(1, 5)]
@@ -59,7 +64,7 @@ class VirtualRobotTransport(RttTransport):
             has_referee, has_shooter, has_supcap = False, False, False
         motors = [dict(id=i, name=n, group=g, model=m, bus_id=b)
                   for i, (n, g, m, b) in enumerate(definitions)]
-        params = []
+        params = self._parameter_descriptors()
         cap_mask = int(Stream.MOTORS | Stream.HEALTH | Stream.LOGS |
                        (Stream.REFEREE if has_referee else 0) |
                        (Stream.SHOOTER if has_shooter else 0) |
@@ -169,8 +174,12 @@ class VirtualRobotTransport(RttTransport):
         for frame in self._decoder.feed(data):
             self._command(frame)
 
-    def _snapshot(self):
-        self._emit(Msg.PARAM_SNAPSHOT, b"\x00")
+    def _snapshot(self, recording_id=b""):
+        fields = self.manifest["params"]
+        data = bytes([len(fields)]) + b"".join(pack("<Hf", p["id"], self._params[p["name"]])
+                                               for p in fields)
+        kind = Msg.RECORDING_SNAPSHOT if recording_id else Msg.PARAM_SNAPSHOT
+        self._emit(kind, recording_id + data)
 
     def _command(self, frame):
         msg, data = frame.msg_type, frame.payload
@@ -184,6 +193,9 @@ class VirtualRobotTransport(RttTransport):
             self._snapshot()
             return
         if frame.boot_id != self.boot_id or not self.announced:
+            return
+        if msg == Msg.GET_PARAMS and len(data) == 8:
+            self._snapshot(data)
             return
         if msg != Msg.SET_SUBSCRIPTION:
             return

@@ -198,17 +198,27 @@ void rm_rtt_manifest_end(rm_rtt_t *c, uint32_t now, uint8_t *p)
     c->announced = (uint8_t)rm_rtt_emit(c, MSG_MANIFEST, now, (size_t)(p - start));
 }
 
-void rm_rtt_snapshot(rm_rtt_t *c, uint32_t now)
+static void send_params(rm_rtt_t *c, uint32_t now, const uint8_t *recording_id)
 {
     uint8_t *p = c->outgoing.payload;
     size_t i;
+    if (recording_id) {
+        memcpy(p, recording_id, 8);
+        p += 8;
+    }
     *p++ = c->param_count;
     for (i = 0; i < c->param_count; ++i) {
         rm_rtt_put_u16(p, c->params[i].id);
         rm_rtt_put_f32(p + 2, *c->params[i].value);
         p += 6;
     }
-    rm_rtt_emit(c, MSG_PARAM_SNAPSHOT, now, 1u + 6u * c->param_count);
+    rm_rtt_emit(c, recording_id ? MSG_RECORDING_SNAPSHOT : MSG_PARAM_SNAPSHOT,
+                now, (size_t)(p - c->outgoing.payload));
+}
+
+void rm_rtt_snapshot(rm_rtt_t *c, uint32_t now)
+{
+    send_params(c, now, NULL);
 }
 
 void rm_rtt_log(rm_rtt_t *c, uint32_t now, rm_rtt_level_t level,
@@ -327,8 +337,12 @@ void rm_rtt_monitor_command(rm_rtt_t *c, uint32_t now)
         c->announced = 0;
         return;
     }
-    if (f->boot_id != c->boot_id || !c->announced ||
-        f->msg_type != MSG_CMD_SET_SUBSCRIPTION) return;
+    if (f->boot_id != c->boot_id || !c->announced) return;
+    if (f->msg_type == MSG_CMD_GET_PARAMS && f->payload_len == 8) {
+        send_params(c, now, f->payload);
+        return;
+    }
+    if (f->msg_type != MSG_CMD_SET_SUBSCRIPTION) return;
     if (f->payload_len == 6) {
         c->sub_stream_mask = rm_rtt_get_u16(f->payload) & c->cap_stream_mask;
         c->sub_motor_mask = rm_rtt_get_u32(f->payload + 2) & valid_motor_mask(c);

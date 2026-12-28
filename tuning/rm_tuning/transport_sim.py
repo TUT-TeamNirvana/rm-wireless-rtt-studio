@@ -32,13 +32,19 @@ class VirtualRobotTransport(MonitorTransport):
         prepare_bindings()
         self._normal_params = benchmark_params()
         self._baseline = gain_settings(self._normal_params)
-        self._params = self._baseline.copy()
         self.plant = PitchPlant(noise=SensorNoiseParams(delay_ms=self.delay_ms,
                                                        gyro_white_std=self.gyro_std),
                                 config=SimConfig(seed=self.seed))
         self._controller = GimbalController(self._normal_params)
         self._controller.reset(0.0)
         super()._init_vehicle()
+        self.manifest.update(tuning=True, sweep=None if self.pitch_id < 0 else dict(
+                                 theta_min_rad=self.plant.params.theta_min,
+                                 theta_max_rad=self.plant.params.theta_max,
+                                 torque_limit_nm=self.plant.motor.tau_limit))
+
+    def _parameter_descriptors(self):
+        self._params = self._baseline.copy()
         params = []
         for i, (name, unit) in enumerate(GAIN_UNITS.items()):
             bounds = (-3, 3) if name in ("g_cos", "g_sin") else (0, 500)
@@ -50,23 +56,13 @@ class VirtualRobotTransport(MonitorTransport):
                 bounds = (1, 500)
             params.append(dict(id=i + 1, name=name, unit=unit, min=bounds[0], max=bounds[1],
                                baseline=self._baseline[name]))
-        self.manifest.update(tuning=True, params=params,
-                             sweep=None if self.pitch_id < 0 else dict(
-                                 theta_min_rad=self.plant.params.theta_min,
-                                 theta_max_rad=self.plant.params.theta_max,
-                                 torque_limit_nm=self.plant.motor.tau_limit))
+        return params
 
     def _motor_values(self, key):
         pitch = self.last_step if key == self.pitch_id else None
         if pitch:
             return pitch.theta_enc, pitch.omega_enc, self._desired_nm, pitch.tau_actual, 35.0
         return super()._motor_values(key)
-
-    def _snapshot(self):
-        fields = self.manifest["params"]
-        data = bytes([len(fields)]) + b"".join(pack("<Hf", p["id"], self._params[p["name"]])
-                                               for p in fields)
-        self._emit(Msg.PARAM_SNAPSHOT, data)
 
     def _flush_chunk(self):
         if self.chunk:
@@ -97,7 +93,7 @@ class VirtualRobotTransport(MonitorTransport):
 
     def _command(self, frame):
         msg, data = frame.msg_type, frame.payload
-        if msg in (Msg.GET_MANIFEST, Msg.SET_SUBSCRIPTION):
+        if msg in (Msg.GET_MANIFEST, Msg.GET_PARAMS, Msg.SET_SUBSCRIPTION):
             return super()._command(frame)
         if frame.boot_id != self.boot_id or not self.announced:
             return

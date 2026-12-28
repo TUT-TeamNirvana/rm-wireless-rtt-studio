@@ -824,6 +824,70 @@ class _LogListCompat:
         self._widget.setCurrentRow(row)
 
 
+class ParameterSnapshot(QWidget):
+    """A compact, read-only summary shared by the live log and replay."""
+    def __init__(self):
+        super().__init__()
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        bar = QHBoxLayout()
+        layout.addLayout(bar)
+        self.summary = QLabel()
+        self.summary.setTextFormat(Qt.TextFormat.PlainText)
+        self.summary.setWordWrap(True)
+        self.summary.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.summary.setStyleSheet("color: #a6d8ff; padding: 3px")
+        bar.addWidget(self.summary, 1)
+        self.expand = QPushButton("展开参数")
+        self.expand.setCheckable(True)
+        bar.addWidget(self.expand)
+        self.values = QPlainTextEdit()
+        self.values.setReadOnly(True)
+        layout.addWidget(self.values)
+        self.expand.toggled.connect(self._toggle)
+        self._preview = self._title = ""
+        self._toggle(False)
+        self.render("等待连接")
+
+    def _toggle(self, expanded):
+        self.summary.setText(self._title if expanded else self._preview)
+        self.values.setVisible(expanded)
+        self.expand.setText("收起参数" if expanded else "展开参数")
+
+    def render(self, label, manifest=None, snapshot=None):
+        rows = []
+        if snapshot is not None:
+            label += f" · MCU {snapshot['mcu_ms']} ms"
+            fields = {str(p["id"]): p for p in (manifest or {}).get("params", [])}
+            for key, value in snapshot["params"].items():
+                field = fields.get(str(key), {})
+                name = field.get("name") or f"ID {key}"
+                rows.append(f"{name}  {value:.8g} {field.get('unit', '')}".rstrip())
+            if not rows:
+                label += " · 未注册参数"
+        self.values.setPlainText("\n".join(rows))
+        self.expand.setVisible(bool(rows))
+        self._title = "PID / 参数快照  ·  " + label
+        self._preview = self._title
+        if not rows:
+            self.expand.setChecked(False)
+        elif len(rows) <= 3:
+            self._preview += "    " + "    ".join(rows)
+        else:
+            self._preview += f" · 共 {len(rows)} 项"
+        self.values.setFixedHeight(min(145, self.values.fontMetrics().lineSpacing() * len(rows) + 18))
+        self._toggle(self.expand.isChecked())
+
+    def recording(self, rec, manifest):
+        fresh = rec["recording_snapshot"]
+        label = "录制开始" if fresh else "未收到本次快照"
+        previous = rec["initial_parameters"]
+        if not fresh and previous and previous["params"]:
+            label += " · 录制前参考"
+            fresh = previous
+        self.render(label, manifest, fresh)
+
+
 class TimelineWidget(QWidget):
     selected = Signal(object)
     filter_changed = Signal()
@@ -847,6 +911,8 @@ class TimelineWidget(QWidget):
         self.review.setEnabled(False)
         filters.addWidget(self.review)
         layout.addLayout(filters)
+        self.snapshot = ParameterSnapshot()
+        layout.addWidget(self.snapshot)
         self.log_list = QListWidget()
         self.table = _LogListCompat(self.log_list)
         font = QFont("Consolas")

@@ -226,6 +226,7 @@ class WorkbenchWindow(QMainWindow):
         self.reader = SQLiteReader(config.storage["db_path"])
         self.editor = RecordingEditor(self.reader.path)
         self.recording_id = None
+        self.snapshot_deadline = None
         self.registry = RegistryModel()
         self.generation = 0
         self.session_uid = None
@@ -324,6 +325,12 @@ class WorkbenchWindow(QMainWindow):
             self.record_error = f"录制失败 · {exc}"
             return
         self.started = monotonic()
+        self.timeline.snapshot.render("等待本次录制快照")
+        try:
+            self.watcher.send(Msg.GET_PARAMS, pack("<q", self.recording_id))
+            self.snapshot_deadline = self.started + 2.0
+        except (OSError, ValueError):
+            self.timeline.snapshot.render("快照请求失败 · 录制继续")
         self.record.setText("停止录制  00:00")
         self.record.setStyleSheet("background: #a92d42; color: white;")
         self.note.setReadOnly(True)
@@ -341,6 +348,8 @@ class WorkbenchWindow(QMainWindow):
             return
         self.record_error = ""
         rid, self.recording_id = self.recording_id, None
+        self.snapshot_deadline = None
+        self.timeline.snapshot.recording(self.reader.get_recording(rid), self.registry.manifest)
         self.record.setText("开始录制")
         self.record.setStyleSheet("")
         self.note.setReadOnly(False)
@@ -419,6 +428,7 @@ class WorkbenchWindow(QMainWindow):
         self.monitor.referee.setText("等待车辆注册表")
         self.monitor.health.clear()
         self.monitor.health.setToolTip("")
+        self.timeline.snapshot.render("等待连接")
         self.timeline.render([])
         self.timeline.details.clear()
 
@@ -435,6 +445,7 @@ class WorkbenchWindow(QMainWindow):
             self._finish_recording("disconnected")
             self.record.setEnabled(False)
             self.ready = False
+            self.timeline.snapshot.render("连接已断开")
 
     def _on_frame(self, generation, point, msg, data):
         if generation != self.generation:
@@ -463,6 +474,14 @@ class WorkbenchWindow(QMainWindow):
                     self.monitor.update_shooter(point.mcu_ms, self.registry.shooter)
                 if self.registry.supcap:
                     self.monitor.update_supcap(point.mcu_ms, self.registry.supcap)
+        elif msg == Msg.PARAM_SNAPSHOT and self.recording_id is None:
+            self.timeline.snapshot.render("连接快照", previous, dict(mcu_ms=point.mcu_ms, params=data))
+        elif msg == Msg.RECORDING_SNAPSHOT and data["recording_id"] == self.recording_id:
+            self.snapshot_deadline = None
+            snapshot = dict(mcu_ms=point.mcu_ms, params=data["params"])
+            self.timeline.snapshot.render("录制开始", previous, snapshot)
+            if self.replay.rid == self.recording_id:
+                self.replay.snapshot.render("录制开始", previous, snapshot)
         elif msg == Msg.MOTOR_BATCH:
             self.monitor.update_motors(point.mcu_ms, data)
         elif msg == Msg.REFEREE and (previous is None or previous["has_referee"]):
@@ -517,6 +536,9 @@ class WorkbenchWindow(QMainWindow):
 
     def _refresh(self):
         now = monotonic()
+        if self.snapshot_deadline is not None and now >= self.snapshot_deadline:
+            self.snapshot_deadline = None
+            self.timeline.snapshot.render("尚未收到快照 · 请检查固件版本或连接")
         if self.recording_id is not None:
             minutes, seconds = divmod(int(now - self.started), 60)
             self.record.setText(f"停止录制  {minutes:02d}:{seconds:02d}")

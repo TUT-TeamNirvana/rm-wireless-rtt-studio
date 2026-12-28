@@ -158,7 +158,8 @@ static void command(rm_tuning_t *c, uint32_t now)
     uint16_t id = 0;
     float effective = 0, amplitude;
     rm_rtt_status_t status = RM_RTT_INVALID;
-    if (f->msg_type == MSG_CMD_GET_MANIFEST || f->msg_type == MSG_CMD_SET_SUBSCRIPTION) {
+    if (f->msg_type == MSG_CMD_GET_MANIFEST || f->msg_type == MSG_CMD_GET_PARAMS ||
+        f->msg_type == MSG_CMD_SET_SUBSCRIPTION) {
         rm_rtt_monitor_command(&c->link, now);
         return;
     }

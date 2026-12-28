@@ -68,6 +68,8 @@ class RegistryModel:
             self.supcap = data
         elif msg == Msg.HEALTH:
             self.health = data
+        elif msg == Msg.RECORDING_SNAPSHOT:
+            self.params = dict(data["params"])
         elif msg == Msg.PARAM_SNAPSHOT:
             self.params.update(data)
         elif msg == Msg.ACK and data["command"] == Msg.SET_PARAM and data["status"] == 0:

@@ -102,6 +102,12 @@ class SQLiteStorage:
                     self.registry = RegistryModel()
                 else:
                     progress = point
+                if frame.msg_type == Msg.RECORDING_SNAPSHOT and not isinstance(payload, ProtocolError):
+                    manifest = self.registry.manifest
+                    if not self.archive.matches_recording(point, payload["recording_id"]):
+                        payload = ProtocolError("Unmatched recording snapshot")
+                    elif not manifest or {p["id"] for p in manifest["params"]} != payload["params"].keys():
+                        payload = ProtocolError("Recording parameters do not match manifest")
                 self._append(point, frame.msg_type, payload)
                 if not isinstance(payload, ProtocolError):
                     accepted.append((point, frame.msg_type, payload))

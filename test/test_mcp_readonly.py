@@ -33,7 +33,8 @@ def test_sqlite_query_guard_and_file_readonly(tmp_path):
 def test_real_mcp_stdio_fourteen_tools_against_live_wal(tmp_path):
     path = tmp_path / "mcp.sqlite3"
     writer = SQLiteStorage(path)
-    manifest = dict(vehicle="test", motors=[], has_referee=False, params=[], sweep=None, boot_dropped_frames=0)
+    manifest = dict(vehicle="test", motors=[], has_referee=False, sweep=None, boot_dropped_frames=0,
+                    params=[dict(id=8, name="Pitch_Kp", unit="1/s", min=0, max=20, baseline=1)])
     writer.append_batch([Frame(Msg.MANIFEST, 4, 1, 0, encode_manifest(manifest)),
                          Frame(Msg.LOG, 4, 4, 12, b"\x03"+wire_text("watchdog")+wire_text("断流"))], 91)
 
@@ -71,7 +72,7 @@ def test_real_mcp_stdio_fourteen_tools_against_live_wal(tmp_path):
             editor = RecordingEditor(path)
             rid = editor.start(session["session_uid"], "试车")
             writer.append_batch([
-                Frame(Msg.PARAM_SNAPSHOT, 4, 5, 13, pack("<BHf", 1, 8, 1.5)),
+                Frame(Msg.RECORDING_SNAPSHOT, 4, 5, 13, pack("<qBHf", rid, 1, 8, 1.5)),
                 Frame(Msg.HEALTH, 4, 6, 14, pack("<fI", 22.5, 3)),
                 Frame(Msg.SYSID_CHUNK, 4, 7, 15, pack("<BI6f", 1, 15, 0, 1, 2, 3, 4, 5)),
                 Frame(Msg.SYSID_CHUNK, 4, 8, 16, pack("<BBI", 0, 5, 1)),
@@ -82,6 +83,9 @@ def test_real_mcp_stdio_fourteen_tools_against_live_wal(tmp_path):
             rec, = await call("list_recordings", keyword="俯仰")
             assert rec["recording_id"] == rid
             detail, = await call("get_recording", recording_id=rid)
+            assert detail["initial_parameters"] is None
+            assert detail["recording_snapshot"]["params"] == {"8": 1.5}
+            assert detail["recording_snapshot"]["mcu_ms"] == 13
             assert detail["sweep_ids"] == [1] and detail["note"] == "俯仰测试"
             live, = await call("get_live_status")
             assert live["latest"]["HEALTH"]["data"]["cpu_pct"] == 22.5

@@ -116,3 +116,57 @@ def test_replay_fault_selects_motor_and_exact_five_second_window(store, qtbot):
     assert widget.source.currentText() == "Yaw" and widget.copy.isEnabled()
     assert widget.window == (1000, 11000) and widget.times == [1000, 6000, 11000]
     assert widget.plot.marker.value() == 6000
+
+
+def test_snapshot_rejects_late_malformed_duplicate_and_wrong_parameters(store):
+    from rm_rtt_workbench.core.protocol import encode_manifest
+    writer, reader, editor = store
+    payload = encode_manifest(dict(vehicle="test", motors=[], has_referee=False, sweep=None,
+        boot_dropped_frames=0, params=[dict(id=1, name="Kp", unit="1/s", min=0, max=10, baseline=3)]))
+    writer.append_batch([Frame(Msg.MANIFEST, 1, 1, 0, payload)], 1)
+    uid = reader.list_boot_sessions()[0]["session_uid"]
+    first = editor.start(uid, "")
+    editor.stop(uid, first)
+    second = editor.start(uid, "")
+
+    def reply(seq, rid, value, key=1):
+        return Frame(Msg.RECORDING_SNAPSHOT, 1, seq, 10, pack("<qBHf", rid, 1, key, value))
+
+    accepted = writer.append_batch([reply(2, first, 2), reply(3, second, float("nan")),
+        reply(4, second, float("inf")), reply(5, second, 4, 7),
+        reply(6, second, 6), reply(7, second, 7)], 20)
+    assert [point.seq for point, _, _ in accepted] == [6]
+    assert reader.get_recording(first)["recording_snapshot"] is None
+    assert reader.get_recording(second)["recording_snapshot"]["params"] == {"1": 6}
+    assert reader.latest_snapshot(uid)["seq"] == 6
+    editor.stop(uid, second)
+    assert not writer.append_batch([reply(8, second, 8)], 25)
+    assert len(reader.get_parameter_history(session_uid=uid)) == 1
+
+
+@pytest.mark.parametrize("count", [0, 24])
+def test_snapshot_empty_and_full_registration(store, qtbot, count):
+    from rm_rtt_workbench.app.replay import ReplayWidget
+    from rm_rtt_workbench.core.protocol import encode_manifest
+    writer, reader, editor = store
+    params = [dict(id=i, name=f"Axis{i}.Kp", unit="1/s", min=0, max=30, baseline=1)
+              for i in range(count)]
+    manifest = dict(vehicle="board", motors=[], has_referee=False, params=params,
+                    sweep=None, boot_dropped_frames=0)
+    writer.append_batch([Frame(Msg.MANIFEST, 1, 1, 1, encode_manifest(manifest))], 1)
+    uid = reader.list_boot_sessions()[0]["session_uid"]
+    rid = editor.start(uid, "")
+    data = pack("<qB", rid, count) + b"".join(pack("<Hf", i, i + 0.5) for i in range(count))
+    writer.append_batch([Frame(Msg.RECORDING_SNAPSHOT, 1, 2, 2, data)], 2)
+    editor.stop(uid, rid)
+    widget = ReplayWidget(reader, editor)
+    qtbot.addWidget(widget)
+    widget.reload(rid)
+    panel = widget.snapshot
+    assert len(reader.get_recording(rid)["recording_snapshot"]["params"]) == count
+    if count:
+        panel.expand.click()
+        assert "Axis23.Kp  23.5 1/s" in panel.values.toPlainText()
+        assert panel.values.isReadOnly()
+    else:
+        assert "未注册参数" in panel.summary.text() and panel.expand.isHidden()

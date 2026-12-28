@@ -70,6 +70,7 @@ class RecordingEditor:
                               (note.strip(), recording_id)).rowcount:
                 raise ValueError("找不到录制记录")
 
+
 class CaptureArchive:
     """Runs inside the same transaction as the frame writer."""
     def __init__(self, db):
@@ -86,6 +87,14 @@ class CaptureArchive:
                             (reason, self.active))
             self.active = None
 
+    def matches_recording(self, point, recording_id):
+        # Only the first reply inside this recording can establish its snapshot.
+        return self.db.execute("""SELECT 1 FROM recordings r
+            WHERE recording_id=? AND session_uid=? AND stopped_ms IS NULL AND first_seq<=?
+            AND NOT EXISTS (SELECT 1 FROM parameter_history h WHERE h.session_uid=r.session_uid
+                            AND h.seq>=r.first_seq AND h.source='RECORDING_SNAPSHOT')""",
+            (recording_id, point.session_uid, point.seq)).fetchone() is not None
+
     def append(self, p, msg, body):
         if msg == Msg.LOG and body["tag"] == "watchdog" and self.aborted_at == p.mcu_ms:
             self.db.execute("""UPDATE sweeps SET reason=? WHERE session_uid=? AND last_seq=?
@@ -95,9 +104,11 @@ class CaptureArchive:
             self.params.clear()
             self.db.execute("INSERT INTO parameter_history VALUES (?,?,?,?,?)",
                             (p.session_uid, p.seq, p.mcu_ms, "RESET_PENDING_SNAPSHOT", "{}"))
-        if msg == Msg.PARAM_SNAPSHOT or (
+        if msg in (Msg.PARAM_SNAPSHOT, Msg.RECORDING_SNAPSHOT) or (
                 msg == Msg.ACK and body["command"] == Msg.SET_PARAM and body["status"] == Status.OK):
-            if msg == Msg.PARAM_SNAPSHOT:
+            if msg == Msg.RECORDING_SNAPSHOT:
+                self.params = dict(body["params"])
+            elif msg == Msg.PARAM_SNAPSHOT:
                 self.params = dict(body)
             else:
                 self.params[body["id"]] = body["effective"]

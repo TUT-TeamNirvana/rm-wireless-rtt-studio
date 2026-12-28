@@ -67,6 +67,7 @@ class Msg(IntEnum):
     ACK = 8
     SHOOTER = 9
     SUPCAP = 10
+    RECORDING_SNAPSHOT = 11
     GET_MANIFEST = 0x81
     SET_PARAM = 0x82
     RESET_PARAMS = 0x83
@@ -74,6 +75,7 @@ class Msg(IntEnum):
     SWEEP_STOP = 0x85
     HEARTBEAT = 0x86
     SET_SUBSCRIPTION = 0x87
+    GET_PARAMS = 0x88
 
 
 class Status(IntEnum):
@@ -346,11 +348,17 @@ def decode_payload(frame: Frame):
             if not isfinite(vals[0]):
                 raise ProtocolError("Nonfinite health telemetry")
             result = dict(zip(HEALTH_FIELDS, vals, strict=True))
-        elif msg == Msg.PARAM_SNAPSHOT:
+        elif msg in (Msg.PARAM_SNAPSHOT, Msg.RECORDING_SNAPSHOT):
+            if msg == Msg.RECORDING_SNAPSHOT:
+                rid, = reader.get("q")
+                if rid <= 0:
+                    raise ProtocolError("Invalid recording id")
             count, = reader.get("B")
             result = dict(reader.get("Hf") for _ in range(count))
             if count > 24 or count != len(result) or not all(map(isfinite, result.values())):
                 raise ProtocolError("Invalid parameter snapshot")
+            if msg == Msg.RECORDING_SNAPSHOT:
+                result = dict(recording_id=rid, params=result)
         elif msg == Msg.SYSID_CHUNK:
             count, = reader.get("B")
             if count > 12:

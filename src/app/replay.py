@@ -11,7 +11,7 @@ from PySide6.QtWidgets import (QApplication, QComboBox, QFileDialog, QHBoxLayout
 
 from ..core.protocol import Stream
 from ..io.history import export_csv
-from .qt_widgets import CHANNELS
+from .qt_widgets import CHANNELS, ParameterSnapshot
 from .wave_plot import WavePlot
 
 
@@ -54,6 +54,8 @@ class ReplayWidget(QWidget):
                 row.addWidget(widget, int(widget in (self.archive, self.faults)))
             layout.addLayout(row)
         layout.addWidget(self.info)
+        self.snapshot = ParameterSnapshot()
+        layout.addWidget(self.snapshot)
         layout.addWidget(self.plot, 1)
         row = QHBoxLayout()
         for widget in (self.play, self.slider, self.clock):
@@ -114,6 +116,7 @@ class ReplayWidget(QWidget):
         for control in (self.play, self.export, self.slider):
             control.setEnabled(bool(self.uid))
         if not self.uid:
+            self.snapshot.render("暂无快照")
             self.info.setText("暂无录制，连接车辆后可开始录制")
             return
         if self.rid:
@@ -140,6 +143,11 @@ class ReplayWidget(QWidget):
         self.slider.setValue(0)
         self.slider.blockSignals(False)
         manifest = self.reader.get_vehicle_manifest(self.uid) or {}
+        if self.rid:
+            self.snapshot.recording(rec, manifest)
+        else:
+            latest = self.reader.latest_snapshot(self.uid)
+            self.snapshot.render("本次上电最近快照" if latest else "暂无快照", manifest, latest)
         self.source.blockSignals(True)
         self.source.clear()
         for motor in manifest.get("motors", []):

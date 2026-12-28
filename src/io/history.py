@@ -21,7 +21,7 @@ class HistoryQueries:
                 ORDER BY recording_id DESC LIMIT ? OFFSET ?""", (keyword, *_page(limit, offset))))
 
     def get_recording(self, recording_id: int) -> dict:
-        """Return note, exact frame bounds, starting confirmed parameters and linked sweep IDs."""
+        """recording_snapshot is the fresh reply or null. initial_parameters is pre-recording history."""
         with self.connect() as db:
             row = db.execute("""SELECT r.*, b.boot_id,
                 coalesce(r.last_seq,b.last_seq) AS through_seq,
@@ -35,6 +35,10 @@ class HistoryQueries:
             initial = self._rows(db.execute("""SELECT * FROM parameter_history WHERE session_uid=?
                 AND seq<? ORDER BY seq DESC LIMIT 1""", (uid, first)), ("params",))
             rec["initial_parameters"] = initial[0] if initial else None
+            snapshots = self._rows(db.execute("""SELECT * FROM parameter_history WHERE session_uid=?
+                AND seq BETWEEN ? AND ? AND source='RECORDING_SNAPSHOT' ORDER BY seq LIMIT 1""",
+                (uid, first, rec["through_seq"])), ("params",))
+            rec["recording_snapshot"] = snapshots[0] if snapshots else None
             rec["sweep_ids"] = [r[0] for r in db.execute("""SELECT sweep_id FROM sweeps
                 WHERE session_uid=? AND first_seq<=? AND last_seq>=? ORDER BY first_seq""",
                 (uid, rec["through_seq"], first))]
@@ -48,6 +52,13 @@ class HistoryQueries:
             return r["session_uid"], r["first_seq"], r["through_seq"]
         with self.connect() as db:
             return self._session(db, session_uid), 0, 0xffffffff
+
+    def latest_snapshot(self, session_uid):
+        with self.connect() as db:
+            rows = self._rows(db.execute("""SELECT * FROM parameter_history WHERE session_uid=?
+                AND source IN ('PARAM_SNAPSHOT', 'RECORDING_SNAPSHOT') ORDER BY seq DESC LIMIT 1""",
+                (session_uid,)), ("params",))
+            return rows[0] if rows else None
 
     def get_parameter_history(self, session_uid: str | None = None, recording_id: int | None = None,
                               limit: int = 200, offset: int = 0) -> list[dict]:

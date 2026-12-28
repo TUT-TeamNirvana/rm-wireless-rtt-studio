@@ -95,7 +95,7 @@ class RttWatcher:
         return self._seq
 
     def send(self, command: Msg, payload: bytes = b"") -> int:
-        if command != Msg.SET_SUBSCRIPTION:
+        if command != Msg.SET_SUBSCRIPTION and not (command == Msg.GET_PARAMS and len(payload) == 8):
             raise ValueError("Unsupported command from the desktop")
         with self._lock:
             if self._boot_id is None or self._halt.is_set():

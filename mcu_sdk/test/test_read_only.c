@@ -46,6 +46,25 @@ int main(void)
         }
         assert(seen == 3);
     }
+    gain = 2.75f;
+    send_frame(MSG_CMD_GET_PARAMS, 7);
+    assert(!io.tx_used);
+    send_frame(MSG_CMD_GET_PARAMS, 8);
+    {
+        rm_rtt_decoder_t decoder = {0};
+        rm_rtt_frame_t frame;
+        int replies = 0;
+        for (i = 0; i < io.tx_used; ++i) {
+            if (!rm_rtt_decoder_feed(&decoder, out[i], &frame)) continue;
+            ++replies;
+            assert(frame.msg_type == MSG_RECORDING_SNAPSHOT && frame.payload_len == 15);
+            assert(rm_rtt_get_u32(frame.payload) == 0 && rm_rtt_get_f32(frame.payload + 4) == 1.f);
+            assert(frame.payload[8] == 1 && rm_rtt_get_u16(frame.payload + 9) == 17);
+            assert(rm_rtt_get_f32(frame.payload + 11) == gain && gain == 2.75f);
+        }
+        assert(replies == 1 && node.announced);
+    }
+    gain = 2.5f;
     send_frame(0x86, 0);
     for (i = 0; i < 4; ++i) {
         send_frame((uint8_t)(0x82 + i), lengths[i]);
