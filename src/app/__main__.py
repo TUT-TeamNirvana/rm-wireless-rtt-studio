@@ -51,6 +51,8 @@ def main(argv=None):
     parser.add_argument("--config", type=Path, default=_default_config_path())
     parser.add_argument("--transport", choices=("openocd", "jlink", "sim"))
     parser.add_argument("--profile", choices=("infantry", "gimbal", "chassis", "joint"))
+    parser.add_argument("--autoconnect", action="store_true",
+                        help="Launch connected immediately instead of waiting for device selection")
     parser.add_argument("--mcp-transport", choices=("streamable-http", "stdio"),
                         default="streamable-http")
     args = parser.parse_args(argv)
@@ -80,7 +82,8 @@ def main(argv=None):
         if icon_path is not None:
             icon = QIcon(str(icon_path))
             app.setWindowIcon(icon)
-        window = WorkbenchWindow(config)
+        autostart = bool(args.autoconnect or args.transport == "sim")
+        window = WorkbenchWindow(config, autostart=autostart)
         if icon_path is not None:
             window.setWindowIcon(QIcon(str(icon_path)))
         window.show()

@@ -1,8 +1,10 @@
 """OpenOCD RTT TCP, with optional ownership of the OpenOCD child."""
 
+from collections import deque
 import subprocess
 import sys
-from time import sleep
+from threading import Thread
+from time import monotonic, sleep
 from .transport_base import TcpRttTransport
 
 
@@ -39,27 +41,94 @@ def openocd_command(config: dict) -> list[str]:
     return cmd
 
 
+def _serial_candidates(serial: str) -> list[str]:
+    candidates = [serial]
+    for variant in (serial.lower(), serial.upper()):
+        if variant and variant not in candidates:
+            candidates.append(variant)
+    return candidates
+
+
+def _drain_stream(stream, sink: deque):
+    try:
+        for raw in stream:
+            line = raw.decode("utf-8", errors="replace").strip()
+            if line:
+                sink.append(line)
+    except OSError:
+        pass
+    finally:
+        try:
+            stream.close()
+        except OSError:
+            pass
+
+
 class OpenOcdTransport(TcpRttTransport):
     def __init__(self, config: dict):
         super().__init__(config["host"], config["rtt_port"])
+        self.config = dict(config)
         self.command = openocd_command(config) if config["auto_launch"] else None
         self.process = None
+        self._stderr_lines = deque(maxlen=24)
+
+    def _spawn(self, cmd: list[str]):
+        kwargs = dict(stdin=subprocess.DEVNULL,
+                      stdout=subprocess.DEVNULL,
+                      stderr=subprocess.PIPE)
+        if sys.platform == "win32":
+            kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        self._stderr_lines = deque(maxlen=24)
+        proc = subprocess.Popen(cmd, **kwargs)
+        drainer = Thread(target=_drain_stream, args=(proc.stderr, self._stderr_lines), daemon=True)
+        drainer.start()
+        deadline = monotonic() + 0.8
+        while monotonic() < deadline:
+            if proc.poll() is not None:
+                drainer.join(timeout=0.2)
+                return proc, False
+            sleep(0.05)
+        return proc, True
+
+    def _last_error(self) -> str:
+        for line in reversed(self._stderr_lines):
+            if "Error:" in line or "error" in line.lower():
+                return line
+        return self._stderr_lines[-1] if self._stderr_lines else ""
 
     def connect(self):
         if self.command is not None:
-            try:
-                super().connect()
-                return
-            except OSError:
-                pass
             if self.process is None or self.process.poll() is not None:
-                kwargs = dict(stdin=subprocess.DEVNULL,
-                              stdout=subprocess.DEVNULL,
-                              stderr=subprocess.DEVNULL)
-                if sys.platform == "win32":
-                    kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-                self.process = subprocess.Popen(self.command, **kwargs)
-                sleep(0.8)
+                try:
+                    super().connect()
+                    return
+                except OSError:
+                    pass
+                serial = str(self.config.get("adapter_serial", "")).strip()
+                commands = []
+                if serial:
+                    for cand in _serial_candidates(serial):
+                        cfg = {**self.config, "adapter_serial": cand}
+                        commands.append((cand, openocd_command(cfg)))
+                else:
+                    commands.append(("", self.command))
+                last_code = None
+                last_err = ""
+                for cand, cmd in commands:
+                    proc, alive = self._spawn(cmd)
+                    if alive:
+                        self.process = proc
+                        self.command = cmd
+                        if cand:
+                            self.config["adapter_serial"] = cand
+                        break
+                    last_code = proc.returncode
+                    last_err = self._last_error()
+                else:
+                    self.process = None
+                    hint = f" ({serial})" if serial else ""
+                    detail = f" · {last_err}" if last_err else f"，退出码 {last_code}"
+                    raise ConnectionError(f"OpenOCD 启动失败{hint}{detail}")
         super().connect()
 
     def close(self):

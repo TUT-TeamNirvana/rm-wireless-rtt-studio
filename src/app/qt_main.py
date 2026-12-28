@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (QComboBox, QHBoxLayout, QLabel, QMainWindow, QLin
 
 from ..core.protocol import LEVELS, Msg, Stream
 from ..core.registry_model import RegistryModel
+from ..io.probe_discovery import DeviceOption, build_device_options, discover_usb_probes
 from ..io.storage_sqlite import SQLiteReader
 from ..io.archive import RecordingEditor
 from .replay import ReplayWidget
@@ -220,9 +221,13 @@ class WorkbenchWindow(QMainWindow):
     frame_received = Signal(int, object, object, object)
     state_received = Signal(int, str)
 
-    def __init__(self, config, *, autostart=True):
+    def __init__(self, config, *, autostart=True, probe_scanner=discover_usb_probes):
         super().__init__()
         self.config = config
+        self._probe_scanner = probe_scanner
+        self._device_options: list[DeviceOption] = []
+        self.is_connected = False
+        self.active_device: DeviceOption | None = None
         self.reader = SQLiteReader(config.storage["db_path"])
         self.editor = RecordingEditor(self.reader.path)
         self.recording_id = None
@@ -247,23 +252,28 @@ class WorkbenchWindow(QMainWindow):
         controls = QWidget()
         header = QHBoxLayout(controls)
         header.setContentsMargins(8, 0, 0, 0)
-        header.setSpacing(10)
-        transport_pill = QLabel("仿真" if config.transport == "sim" else config.transport.upper())
-        transport_pill.setObjectName("transportPill")
-        header.addWidget(transport_pill)
+        header.setSpacing(8)
         self.profile = QComboBox()
         self.profile.addItem("全车步兵", "infantry")
         self.profile.addItem("关节测试台", "joint")
         self.profile.addItem("哨兵云台板", "gimbal")
         self.profile.addItem("哨兵底盘板", "chassis")
         self.profile.setCurrentIndex(self.profile.findData(config.sim["profile"]))
-        if config.transport == "sim":
-            header.addWidget(self.profile)
-        else:
-            self.profile.hide()
+        self.profile.hide()
+
+        self.device_combo = QComboBox()
+        self.device_combo.setMinimumWidth(190)
+        self.device_combo.setMaximumWidth(260)
+        self.device_combo.setToolTip("选择要连接的调试器或 J-Link 设备")
+        self.refresh_btn = QPushButton("刷新")
+        self.refresh_btn.setToolTip("重新扫描本机已插入的 USB 调试器")
+        self.refresh_btn.clicked.connect(self.refresh_devices)
+        self.connect_btn = QPushButton("连接")
+        self.connect_btn.setToolTip("连接或断开当前选中的设备")
+        self.connect_btn.clicked.connect(self._toggle_connection)
+
         self.tabs = QTabWidget()
         self.monitor, self.timeline = MonitorWidget(), TimelineWidget()
-        header.insertWidget(0, self.monitor.connection)
         self.tabs.setCornerWidget(controls)
         self.tabs.addTab(self.monitor, "电机与波形")
         self.shooter_tab_index = self.tabs.addTab(self.monitor.shooter_tab, "发射机构")
@@ -274,12 +284,16 @@ class WorkbenchWindow(QMainWindow):
         self.tabs.currentChanged.connect(self._tab_changed)
         self.note = QLineEdit()
         self.note.setPlaceholderText("录制备注（选填）")
-        self.note.setMaximumWidth(165)
+        self.note.setMaximumWidth(140)
         self.record = QPushButton("开始录制")
         self.record.setEnabled(False)
         self.record.clicked.connect(self._record)
-        header.insertWidget(0, self.note)
-        header.insertWidget(1, self.record)
+        header.addWidget(self.note)
+        header.addWidget(self.record)
+        header.addWidget(self.device_combo)
+        header.addWidget(self.refresh_btn)
+        header.addWidget(self.connect_btn)
+        header.addWidget(self.monitor.connection)
         self.timeline.review.clicked.connect(self._review)
         self.monitor.review.clicked.connect(self._last_fault)
         self.record_error = ""
@@ -293,7 +307,10 @@ class WorkbenchWindow(QMainWindow):
         self.timeline.selected.connect(self._inspect)
         self.timeline.filter_changed.connect(self._mark_logs_dirty)
         self.monitor.subscription_changed.connect(self._set_subscription)
-        self.profile.currentIndexChanged.connect(self._connect)
+        self.profile.currentIndexChanged.connect(self._on_profile_changed)
+        self.refresh_devices(prefer_config=True)
+        self._apply_disconnected_ui("未连接")
+
         self.plot_timer = QTimer(self, interval=33)
         self.plot_timer.timeout.connect(self.monitor.draw)
         self.plot_timer.start()
@@ -301,12 +318,103 @@ class WorkbenchWindow(QMainWindow):
         self.timer.timeout.connect(self._refresh)
         self.timer.start()
         if autostart:
-            self._connect()
+            self.connect_selected()
+
+    def _default_option_key(self) -> str:
+        if self.config.transport == "sim":
+            return f"sim:{self.config.sim['profile']}"
+        if self.config.transport == "jlink":
+            return f"jlink:{self.config.jlink['host']}:{self.config.jlink['rtt_port']}"
+        serial = str(self.config.openocd.get("adapter_serial", "")).strip().upper()
+        return f"openocd:{serial or 'default'}"
+
+    def refresh_devices(self, *_args, prefer_config: bool = False):
+        previous_key = None if prefer_config else (self.device_combo.currentData() or None)
+        probes = self._probe_scanner() if self._probe_scanner is not None else []
+        self._device_options = build_device_options(self.config, probes)
+        self.device_combo.blockSignals(True)
+        self.device_combo.clear()
+        for opt in self._device_options:
+            self.device_combo.addItem(opt.label, opt.key)
+        target_index = -1
+        if previous_key:
+            target_index = self.device_combo.findData(previous_key)
+        if target_index < 0 and prefer_config:
+            if self.config.transport == "sim":
+                target_index = self.device_combo.findData(self._default_option_key())
+            else:
+                # Prefer an actually connected probe first, then config's default serial
+                detected_idx = next(
+                    (i for i, opt in enumerate(self._device_options) if opt.detected), -1
+                )
+                cfg_idx = self.device_combo.findData(self._default_option_key())
+                if cfg_idx >= 0 and self._device_options[cfg_idx].detected:
+                    target_index = cfg_idx
+                elif detected_idx >= 0:
+                    target_index = detected_idx
+                elif cfg_idx >= 0:
+                    target_index = cfg_idx
+        if target_index < 0 and self._device_options:
+            target_index = 0
+        if target_index >= 0:
+            self.device_combo.setCurrentIndex(target_index)
+        self.device_combo.blockSignals(False)
+
+    def current_device(self) -> DeviceOption | None:
+        key = self.device_combo.currentData()
+        for opt in self._device_options:
+            if opt.key == key:
+                return opt
+        return self._device_options[0] if self._device_options else None
+
+    def _sync_connection_controls(self):
+        historical = self.tabs.currentWidget() == self.replay
+        locked_device = self.is_connected or self.recording_id is not None
+        self.device_combo.setEnabled(not locked_device)
+        self.refresh_btn.setEnabled(not locked_device)
+        self.profile.setEnabled(not historical and self.recording_id is None)
+        self.record.setEnabled(self.recording_id is not None or (self.ready and not historical))
+        if self.is_connected:
+            self.connect_btn.setText("断开")
+            self.connect_btn.setStyleSheet(
+                "background: #a92d42; border-color: #ff453a; color: #ffffff; font-weight: 600;"
+            )
+        else:
+            self.connect_btn.setText("连接")
+            self.connect_btn.setStyleSheet(
+                "background: #0a84ff; border-color: #0a84ff; color: #ffffff; font-weight: 600;"
+            )
+
+    def _apply_disconnected_ui(self, label: str):
+        self.monitor.connection.setText(label)
+        self.monitor.connection.setStyleSheet("color: #9eafc4")
+        self.monitor.connection.setToolTip("选择设备后点击“连接”开始监控")
+        self.monitor.summary.setText("请选择设备并点击连接")
+        self.monitor.sub_panel.setEnabled(False)
+        self.monitor.motor_area.setEnabled(False)
+        self._sync_connection_controls()
+
+    def _toggle_connection(self):
+        if self.is_connected:
+            self.disconnect_device()
+        else:
+            self.connect_selected()
+
+    def _on_profile_changed(self, *_):
+        prof = self.profile.currentData()
+        if not prof:
+            return
+        idx = self.device_combo.findData(f"sim:{prof}")
+        if idx >= 0:
+            self.device_combo.blockSignals(True)
+            self.device_combo.setCurrentIndex(idx)
+            self.device_combo.blockSignals(False)
+        if self.is_connected:
+            self.connect_selected()
 
     def _tab_changed(self, *_):
         historical = self.tabs.currentWidget() == self.replay
-        self.profile.setEnabled(not historical and self.recording_id is None)
-        self.record.setEnabled(self.recording_id is not None or (self.ready and not historical))
+        self._sync_connection_controls()
         if historical:
             self.replay.reload()
         else:
@@ -336,7 +444,7 @@ class WorkbenchWindow(QMainWindow):
         self.note.setReadOnly(True)
         self.note.setCursorPosition(0)
         self.note.setToolTip(self.note.text())
-        self.profile.setEnabled(False)
+        self._sync_connection_controls()
 
     def _finish_recording(self, reason):
         if self.recording_id is None:
@@ -356,8 +464,7 @@ class WorkbenchWindow(QMainWindow):
         self.note.clear()
         self.note.setToolTip("")
         historical = self.tabs.currentWidget() == self.replay
-        self.profile.setEnabled(not historical)
-        self.record.setEnabled(self.ready and not historical)
+        self._sync_connection_controls()
         if historical:
             self.replay.reload(rid)
 
@@ -390,24 +497,67 @@ class WorkbenchWindow(QMainWindow):
             self.transport.shutdown()
         self.transport = None
 
-    def _connect(self, *_):
+    def disconnect_device(self):
+        self.generation += 1
+        self._finish_recording("disconnected")
+        self._close_transport()
+        self.is_connected = False
+        self.active_device = None
+        self.ready = False
+        self.record.setEnabled(False)
+        self.timeline.snapshot.render("已断开连接")
+        self._apply_disconnected_ui("已断开")
+
+    def _build_transport(self, option: DeviceOption):
+        if option.transport == "sim":
+            profile = option.params.get("profile", self.profile.currentData() or self.config.sim["profile"])
+            pidx = self.profile.findData(profile)
+            if pidx >= 0:
+                self.profile.blockSignals(True)
+                self.profile.setCurrentIndex(pidx)
+                self.profile.blockSignals(False)
+            settings = {**self.config.sim, "profile": profile}
+            return VirtualRobotTransport(**settings, boot_id=randbelow(65535) + 1)
+        if option.transport == "openocd":
+            ocd_cfg = {**self.config.openocd}
+            for key in ("adapter_serial", "interface_cfg", "target_cfg", "host", "rtt_port",
+                        "adapter_speed", "rtt_channel", "rtt_polling_interval", "auto_launch"):
+                if key in option.params:
+                    ocd_cfg[key] = option.params[key]
+            if "transport_mode" in option.params:
+                ocd_cfg["transport"] = option.params["transport_mode"]
+            if "adapter_serial" not in option.params and option.detected:
+                ocd_cfg.pop("adapter_serial", None)
+            return OpenOcdTransport(ocd_cfg)
+        jlink_cfg = {**self.config.jlink}
+        for key in ("host", "rtt_port"):
+            if key in option.params:
+                jlink_cfg[key] = option.params[key]
+        return JLinkTransport(**jlink_cfg)
+
+    def connect_selected(self):
+        option = self.current_device()
+        if option is None:
+            return
         self.generation += 1
         gen = self.generation
         self._close_transport()
         self._reset_session(None)
-        self.monitor.connection.setText("后台守候")
-        if self.config.transport == "sim":
-            settings = {**self.config.sim, "profile": self.profile.currentData()}
-            self.transport = VirtualRobotTransport(**settings, boot_id=randbelow(65535) + 1)
-        elif self.config.transport == "openocd":
-            self.transport = OpenOcdTransport(self.config.openocd)
-        else:
-            self.transport = JLinkTransport(**self.config.jlink)
+        self.is_connected = True
+        self.active_device = option
+        self.monitor.connection.setText("正在连接")
+        self.monitor.connection.setStyleSheet("color: #ffc466")
+        self.monitor.connection.setToolTip(f"正在连接 {option.label}")
+        self._sync_connection_controls()
+        self.transport = self._build_transport(option)
         self.watcher = RttWatcher(self.transport, self.config.storage["db_path"],
                                   **self.config.watcher, **self.config.safety,
                                   on_frame=lambda *args: self.frame_received.emit(gen, *args),
                                   on_state=lambda state: self.state_received.emit(gen, state))
         self.watcher.start()
+
+    def _connect(self, *_):
+        self.connect_selected()
 
     def _reset_session(self, uid):
         self._finish_recording("reboot")
@@ -571,7 +721,10 @@ class WorkbenchWindow(QMainWindow):
             if self.registry.shooter and self.monitor.stream_checks[Stream.SHOOTER].isChecked():
                 shooter = self.registry.shooter
                 overview.append(f"发射热量 {shooter['heat']}/{shooter['heat_limit']}")
-            self.monitor.summary.setText("     ".join(overview) if self.ready else "等待连接")
+            self.monitor.summary.setText(
+                "     ".join(overview) if self.ready
+                else ("正在连接…" if self.is_connected else "请选择设备并点击连接")
+            )
             warning = f"故障 {faults}   离线 {offline}" if faults or offline else ""
             self.monitor.alert.setText(self.record_error or warning)
             self.monitor.health.setText(

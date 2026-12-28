@@ -21,6 +21,7 @@ class Config:
     safety: dict
     storage: dict
     mcp: dict
+    devices: tuple = ()
 
 
 def load_config(path: str | Path, *, transport: str | None = None,
@@ -81,8 +82,44 @@ def load_config(path: str | Path, *, transport: str | None = None,
         raise ConfigError(f"Unknown transport {transport!r}")
     if profile is not None and profile not in profiles:
         raise ConfigError(f"Unknown simulator profile {profile!r}")
+    raw_devices = data.get("devices", [])
+    if not isinstance(raw_devices, list):
+        raise ConfigError("devices must be an array of tables")
+    parsed_devices = []
+    for idx, entry in enumerate(raw_devices):
+        if not isinstance(entry, dict):
+            raise ConfigError(f"devices[{idx}] must be a table")
+        dev_name = entry.get("name")
+        dev_transport = entry.get("transport")
+        if not isinstance(dev_name, str) or not nonempty(dev_name):
+            raise ConfigError(f"Invalid or missing devices[{idx}].name")
+        if dev_transport not in options:
+            raise ConfigError(f"Invalid devices[{idx}].transport: {dev_transport!r}")
+        cleaned = {"name": dev_name.strip(), "transport": dev_transport}
+        for key in ("adapter_serial", "interface_cfg", "target_cfg", "host", "transport_mode", "profile"):
+            if key in entry:
+                val = entry[key]
+                if not isinstance(val, str) or not nonempty(val):
+                    raise ConfigError(f"Invalid devices[{idx}].{key}")
+                if key == "profile" and val not in profiles:
+                    raise ConfigError(f"Invalid devices[{idx}].profile: {val!r}")
+                cleaned[key] = val.strip()
+        for key in ("rtt_port", "adapter_speed", "rtt_channel", "rtt_polling_interval"):
+            if key in entry:
+                val = entry[key]
+                if type(val) is not int or val <= 0:
+                    raise ConfigError(f"Invalid devices[{idx}].{key}")
+                if key == "rtt_port" and not port(val):
+                    raise ConfigError(f"Invalid devices[{idx}].rtt_port")
+                cleaned[key] = val
+        if "auto_launch" in entry:
+            if type(entry["auto_launch"]) is not bool:
+                raise ConfigError(f"Invalid devices[{idx}].auto_launch")
+            cleaned["auto_launch"] = entry["auto_launch"]
+        parsed_devices.append(cleaned)
     data["storage"]["db_path"] = (path.parent / db_path).resolve()
     if profile:
         data["sim"]["profile"] = profile
     return Config(transport or selected, **{name: data[name] for name in (
-        "openocd", "jlink", "sim", "watcher", "safety", "storage", "mcp")})
+        "openocd", "jlink", "sim", "watcher", "safety", "storage", "mcp")},
+        devices=tuple(parsed_devices))
